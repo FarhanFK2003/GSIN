@@ -1,0 +1,1164 @@
+# Design Document
+
+## Overview
+
+The Global Scam Intelligence Network (GSIN) is a Next.js web application that transforms isolated scam reports into a connected fraud intelligence graph. Analysts submit reports with evidence; an AI Extraction Service reads the evidence and returns structured indicators; a normalization and matching engine discovers relationships between reports; and an interactive Cytoscape.js graph presents the results.
+
+The MVP core chain is strictly linear and must be unbreakable:
+
+```
+Report Submission → Evidence Upload → AI Extraction → Indicator Review
+       → Normalization → Cross-Report Matching → Graph Visualization → Evidence Inspection
+```
+
+Secondary capabilities (Investigation Report generation, dashboard analytics, bulk operations) are layered on top and isolated so that their failure leaves the MVP core intact.
+
+### Implementation Feasibility Constraints
+
+The design is sized for a single developer in a hackathon timeframe:
+
+- **No microservices, no background job queues, no additional infrastructure.** Everything runs inside the Next.js app deployed to Vercel, plus Supabase and the AI API. Post-submission processing (extraction, normalization, matching) is in-request async awaited inside the Server Action; retries are user-triggered actions (Retry Extraction, Retry Matching).
+- **MVP-critical features** (must be complete and demonstrable end-to-end): report submission, evidence upload with per-type text extraction, AI indicator extraction, indicator normalization, exact_match and similarity_lead discovery, interactive Investigation Graph, evidence inspection, seed script with three synthetic reports.
+- **Secondary features** (isolated, schedulable, and their loss must not break the core chain): Investigation Report generation (citations, disclaimer, download), dashboard analytics, bulk operations, non-essential integrations.
+- Extraction and matching failures degrade gracefully: the core chain proceeds with manual indicator entry when AI extraction is unavailable.
+
+**Technology stack**
+
+| Concern | Choice |
+|---|---|
+| Framework | Next.js 15 (App Router), TypeScript |
+| Styling | Tailwind CSS |
+| Database / Auth / Storage | Supabase (PostgreSQL, Auth, Storage) |
+| AI API | Cloud LLM (e.g., OpenAI GPT-4o or Anthropic Claude 3.5 — swappable behind `ExtractionProvider` / `SummaryProvider` interfaces) |
+| Graph rendering | Cytoscape.js |
+| Phone parsing/validation | libphonenumber-js (E.164 formatting) |
+| PDF text extraction | unpdf (server-side, PDF text layer) |
+| Test tooling | Vitest, fast-check (property-based), Playwright (E2E) |
+| Deployment | Vercel |
+
+### Dependency Version Matrix
+
+Pinned to compatible current stable ranges (install with `npm i <pkg>`; the ranges below are constraints, not hard pins — pin exact versions in `package.json` lockfile at first install):
+
+| Package | Version range | Notes |
+|---|---|---|
+| `next` | `^15.x` | App Router, Server Actions |
+| `react` / `react-dom` | `^19.x` | Required by Next 15 |
+| `@supabase/ssr` | `^0.6.x` | Current supported Supabase Auth package for Next.js App Router (replaces deprecated `@supabase/auth-helpers-*`) |
+| `@supabase/supabase-js` | `^2.4x` | Peer of `@supabase/ssr` |
+| `tailwindcss` | `^4.x` | Styling |
+| `cytoscape` | `^3.30.x` | Graph rendering |
+| `libphonenumber-js` | `^1.11.x` | Phone parse / validate / E.164 |
+| `unpdf` | `^1.x` | PDF text extraction (server-side) |
+| `vitest` | `^3.x` | Unit + property tests (`vitest --run`) |
+| `fast-check` | `^3.x` | Property-based testing |
+| `@playwright/test` | `^1.4x` | E2E tests |
+| `zod` | `^3.x` | Input validation |
+
+Do not install `@supabase/auth-helpers-nextjs` — it is deprecated and superseded by `@supabase/ssr`.
+
+---
+
+## Supabase SSR Integration
+
+### Package and Pattern
+
+The platform uses `@supabase/ssr` (not the deprecated `@supabase/auth-helpers-nextjs` or `@supabase/auth-helpers-shared`). Two helper factories cover all use cases:
+
+```
+lib/supabase/
+  client.ts        ← browser client (Client Components)
+  server.ts        ← server client (Server Components, Server Actions, Route Handlers)
+  middleware.ts    ← session-refresh middleware
+```
+
+**Browser client** (`lib/supabase/client.ts`):
+
+```typescript
+import { createBrowserClient } from "@supabase/ssr";
+
+export function createSupabaseBrowserClient() {
+  return createBrowserClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+  );
+}
+```
+
+**Server client** (`lib/supabase/server.ts`) — used in Server Components, Server Actions, and Route Handlers. Reads and writes cookies via the Next.js `cookies()` API:
+
+```typescript
+import { createServerClient } from "@supabase/ssr";
+import { cookies } from "next/headers";
+
+export async function createSupabaseServerClient() {
+  const cookieStore = await cookies();
+  return createServerClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+    {
+      cookies: {
+        getAll() { return cookieStore.getAll(); },
+        setAll(toSet) {
+          try {
+            toSet.forEach(({ name, value, options }) =>
+              cookieStore.set(name, value, options)
+            );
+          } catch {
+            // setAll called from a Server Component — read-only context, ignored
+          }
+        },
+      },
+    }
+  );
+}
+```
+
+**Middleware** (`middleware.ts` at project root) — refreshes the user session on every request so the access token stays current:
+
+```typescript
+import { createServerClient } from "@supabase/ssr";
+import { NextResponse, type NextRequest } from "next/server";
+
+export async function middleware(request: NextRequest) {
+  let response = NextResponse.next({ request });
+  const supabase = createServerClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+    {
+      cookies: {
+        getAll() { return request.cookies.getAll(); },
+        setAll(toSet) {
+          toSet.forEach(({ name, value }) => request.cookies.set(name, value));
+          response = NextResponse.next({ request });
+          toSet.forEach(({ name, value, options }) =>
+            response.cookies.set(name, value, options)
+          );
+        },
+      },
+    }
+  );
+  // Refresh session; use getUser() — not getSession() — for server-side auth
+  const { data: { user } } = await supabase.auth.getUser();
+  // Redirect unauthenticated users away from protected pages
+  const isAuthPage = request.nextUrl.pathname.startsWith("/auth");
+  if (!user && !isAuthPage) {
+    return NextResponse.redirect(new URL("/auth/sign-in", request.url));
+  }
+  return response;
+}
+export const config = { matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"] };
+```
+
+### Auth Verification in Server Actions and Route Handlers
+
+Every Server Action and Route Handler that accesses protected data follows this guard pattern:
+
+```typescript
+const supabase = await createSupabaseServerClient();
+const { data: { user }, error } = await supabase.auth.getUser();
+if (!user || error) throw new Error("Unauthorized");
+// Only then: use service-role client for privileged writes
+```
+
+`getUser()` is used (not `getSession()`), because `getUser()` re-validates the JWT with Supabase Auth on every call rather than relying on the cookie-cached session.
+
+### Service-Role Boundary
+
+The service-role client is instantiated exclusively inside Server Actions and Route Handlers, **after** `getUser()` confirms the caller is authenticated:
+
+```typescript
+// lib/supabase/admin.ts
+import { createClient } from "@supabase/supabase-js";
+export function createSupabaseAdminClient() {
+  return createClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.SUPABASE_SERVICE_ROLE_KEY!  // server-only env var — never NEXT_PUBLIC_
+  );
+}
+```
+
+`SUPABASE_SERVICE_ROLE_KEY` is never prefixed `NEXT_PUBLIC_` and must never be imported into any file that is also imported by a Client Component. The admin client bypasses RLS; every use must be preceded by an explicit authorization check (see the guard pattern above).
+
+---
+
+## Architecture
+
+### High-Level Component View
+
+```mermaid
+graph TD
+    Browser["Browser (Next.js Client Components)"]
+    ServerActions["Next.js Server Actions / Route Handlers"]
+    SupabaseDB[("Supabase PostgreSQL")]
+    SupabaseStorage[("Supabase Storage")]
+    SupabaseAuth["Supabase Auth"]
+    ExtractionSvc["AI Extraction Service (cloud LLM)"]
+    MatchingEngine["Normalization & Matching Engine (server-side module)"]
+    SeedScript["Seed Script (Node.js CLI)"]
+
+    Browser --> ServerActions
+    ServerActions --> SupabaseDB
+    ServerActions --> SupabaseStorage
+    ServerActions --> ExtractionSvc
+    ServerActions --> MatchingEngine
+    MatchingEngine --> SupabaseDB
+    SeedScript --> SupabaseDB
+    SeedScript --> SupabaseStorage
+    Browser --> SupabaseAuth
+    ServerActions --> SupabaseAuth
+```
+
+### Request Flow — Report Submission
+
+```mermaid
+sequenceDiagram
+    participant A as Analyst (Browser)
+    participant SA as Server Action
+    participant DB as Supabase DB
+    participant S3 as Supabase Storage
+    participant AI as Extraction Service
+    participant ME as Matching Engine
+
+    A->>SA: submitReport(form data + files)
+    SA->>DB: INSERT scam_reports
+    SA->>S3: upload evidence files
+    SA->>DB: INSERT evidence_files (storage paths)
+    SA->>AI: extractIndicators(report text, evidence content)
+    AI-->>SA: IndicatorExtractionResult[]
+    SA->>DB: INSERT indicators (with provenance)
+    SA->>ME: runMatching(newReportId)
+    ME->>DB: SELECT existing indicators
+    ME->>DB: INSERT/UPDATE relationships
+    SA-->>A: { reportId, indicators, relationships }
+```
+
+### Layered Architecture
+
+```
+┌──────────────────────────────────────────────────┐
+│  Presentation Layer (Next.js App Router pages)   │
+│  - /dashboard                                    │
+│  - /reports/new, /reports/[id]                   │
+│  - /graph                                        │
+│  - /investigations/[id]                          │
+├──────────────────────────────────────────────────┤
+│  API / Server Action Layer                       │
+│  - actions/reports.ts                            │
+│  - actions/indicators.ts                         │
+│  - actions/relationships.ts                      │
+│  - actions/investigations.ts                     │
+│  - api/extract/route.ts (internal)               │
+├──────────────────────────────────────────────────┤
+│  Service Layer (pure server-side modules)        │
+│  - lib/extraction/extractionService.ts           │
+│  - lib/matching/normalization.ts                 │
+│  - lib/matching/matchingEngine.ts                │
+│  - lib/matching/independenceChecker.ts           │
+│  - lib/investigation/reportGenerator.ts          │
+├──────────────────────────────────────────────────┤
+│  Data Access Layer                               │
+│  - lib/supabase/client.ts  (browser SSR client)  │
+│  - lib/supabase/server.ts  (server SSR client)  │
+│  - lib/supabase/admin.ts   (service-role)       │
+│  - lib/supabase/requireAnalyst.ts (auth guard)  │
+│  - lib/storage/storageService.ts                 │
+└──────────────────────────────────────────────────┘
+```
+
+### Supabase Client vs Service-Role Boundary
+
+- **Anon/user client** (`createBrowserClient` in Client Components, `createServerClient` with the `cookies()` adapter in Server Components/Actions/Route Handlers): used for all Analyst-facing read operations; subject to Row-Level Security.
+- **Service-role client** (`createClient` with `SUPABASE_SERVICE_ROLE_KEY`, imported only in `lib/supabase/admin.ts`): used only inside Server Actions and Route Handlers, and only after the caller has been authenticated via the SSR client's `getUser()` and the specific operation has been explicitly authorized (e.g., the matching engine writing relationships that join two different Analysts' reports, or the seed script loading synthetic data). No code path exposes the service-role key to the browser.
+- The `SUPABASE_SERVICE_ROLE_KEY` is never exposed to the browser and never referenced in any Client Component module graph.
+
+---
+
+## Components and Interfaces
+
+### Server Action: `submitReport`
+
+```typescript
+interface SubmitReportInput {
+  title: string;           // required
+  description: string;     // required
+  manualUrls?: string[];
+  manualPhones?: string[];
+  evidenceFiles?: File[];
+}
+
+interface SubmitReportOutput {
+  reportId: string;
+  extractedIndicators: IndicatorRecord[];
+  extractionError?: string;   // set when AI call fails; report still saved
+}
+```
+
+### Extraction Provider Interface
+
+The AI provider is behind a replaceable interface; the concrete model identifier comes from env (no hard-coded model versions):
+
+```
+EXTRACTION_PROVIDER=openai          # or 'anthropic'
+EXTRACTION_MODEL=gpt-4o-2024-11-20  # any supported model id
+SUMMARY_PROVIDER=openai
+SUMMARY_MODEL=gpt-4o-2024-11-20
+AI_API_KEY=...
+AI_API_BASE_URL=...
+```
+
+```typescript
+interface ExtractionProvider {
+  // text extraction over report + evidence text
+  extractIndicators(
+    request: ExtractionRequest
+  ): Promise<IndicatorExtractionResult[]>;
+  // Multimodal image extraction: sends the image to the provider's
+  // vision-capable model as a base64 image part and receives
+  // transcribed/derived text, which is then fed through the same
+  // extraction prompt. This is a VLM (vision-language model) call,
+  // NOT classic OCR — no separate OCR engine is used in the MVP.
+  extractTextFromImage(
+    file: { base64: string; mimeType: string }
+  ): Promise<string>;
+}
+
+interface SummaryProvider {
+  generateInvestigationSummary(
+    input: GenerateReportInput
+  ): Promise<GeneratedReport>;
+}
+```
+
+The concrete implementation (e.g., `OpenAIExtractionProvider`) is selected by `EXTRACTION_PROVIDER` in a factory (`lib/extraction/providerFactory.ts`); switching providers requires no changes outside the factory.
+
+### Evidence Processing Pipeline
+
+Per-type processing before indicator extraction:
+
+| MIME type | Pipeline |
+|---|---|
+| `text/plain`, `text/csv` | Direct text extraction: file body decoded as UTF-8 and passed as `textContent` |
+| `application/pdf` | Server-side PDF text extraction via `unpdf` (`extractText`), which reads the PDF text layer |
+| `image/png`, `image/jpeg`, `image/gif` | Routed to the AI provider's multimodal **vision capability** (VLM): image is base64-encoded and sent as an image part; the model returns transcribed/derived text, which then goes through the same indicator-extraction prompt |
+
+**File validation (before storage):**
+
+1. Magic-byte/MIME allowlist: the file's leading bytes are sniffed (PNG/JPEG/GIF signatures, `%PDF-` prefix, plain-text heuristic) and must match the declared MIME type; the allowlist is `image/png`, `image/jpeg`, `image/gif`, `application/pdf`, `text/plain`, `text/csv`.
+2. Size limit: 10 MB per file, 10 files per report.
+3. On validation failure: the file is rejected with a descriptive error; already-uploaded files in the same batch are retained.
+
+**Content hashing (corroboration independence):** every stored evidence file gets a SHA-256 `content_hash` computed at upload. Two files with identical content hashes are the **same source** for independence purposes, regardless of filename, report, or Analyst (see Corroboration and Independence below).
+
+**Extraction failure handling:** if a file's text extraction fails (corrupt PDF, unsupported encoding, provider error), the evidence file record is still retained with `extraction_status = 'failed'` and a recorded `extraction_error`; indicator extraction is skipped for that file and the report submission continues for other evidence. The Analyst sees a per-file error in the review UI and can retry. A report whose entire extraction fails keeps all report/evidence data (Requirement 2.5) with `extraction_status = 'failed'` at report level.
+
+**Provenance per file:** each `evidence_files` row records `report_id`, `storage_path`, `mime_type`, `size_bytes`, `content_hash`, `extraction_status`, and `extraction_error`; every indicator extracted from it references `evidence_file_id`.
+
+### Extraction Request Types
+
+```typescript
+interface ExtractionRequest {
+  reportId: string;
+  reportText: string;        // title + description
+  evidenceTexts: EvidenceText[];
+}
+
+interface EvidenceText {
+  evidenceFileId: string;
+  fileName: string;
+  textContent: string;       // direct text, unpdf output, or VLM-transcribed text
+  extractionPath: "direct_text" | "pdf_text_layer" | "vlm_image";
+}
+
+interface IndicatorExtractionResult {
+  indicatorType: IndicatorType;
+  rawValue: string;
+  confidence: number;        // 0–1; < 0.5 → unverified / flagged
+  evidenceFileId: string | null;
+  extractionModelId: string;  // value of env EXTRACTION_MODEL
+}
+
+type IndicatorType =
+  | "url"
+  | "phone_number"
+  | "social_media_account"
+  | "company_identity"
+  | "crypto_wallet_address";
+```
+
+### Normalization Engine Interface
+
+Phone numbers are parsed, validated, and formatted to E.164 with `libphonenumber-js`:
+
+- `parsePhoneNumberWithError(value, { defaultCountry })` parses a wide range of human formats (`+1 (555) 014-7`, `+44 20 5555 0198`, `+1-555-0147`).
+- `isValid()` checks the number against libphonenumber's metadata rules for its region (valid length, prefix, and number type).
+- `.number` returns the canonical E.164 string (e.g., `+15550147`).
+- **Scope caveat:** format validation only confirms a syntactically valid number per regional numbering rules; it does not confirm the number is real, assigned, or in service.
+
+```typescript
+import { parsePhoneNumberWithError } from "libphonenumber-js";
+
+interface NormalizationResult {
+  normalizedValue: string;
+  normalizationRule: string; // e.g. "url_canonicalization_v1", "phone_e164_libphonenumber_v1"
+}
+
+function normalizeIndicator(
+  type: IndicatorType,
+  rawValue: string
+): NormalizationResult | null; // null when unparseable/invalid
+```
+
+Unparseable phone numbers are stored as raw indicators with `review_status = 'flagged'` and do not participate in matching.
+
+### Matching Engine Interface
+
+```typescript
+interface MatchResult {
+  relationshipType: "exact_match" | "similarity_lead";
+  reportAId: string;
+  reportBId: string;
+  indicatorAId: string;
+  indicatorBId: string;
+  sharedNormalizedValue: string;
+  similarityScore: number;    // 1.0 for exact_match
+  normalizationRule: string;
+  similarityAlgorithm: string | null; // null for exact_match
+}
+
+function runMatching(newReportId: string): Promise<MatchResult[]>;
+```
+
+### Independence Checker Interface
+
+Independence requires **all** of the following, and each condition is necessary but none alone is sufficient:
+
+1. Different Analysts authored the supporting indicators' reports (`analyst_a ≠ analyst_b`).
+2. The supporting indicators derive from different evidence files (`evidence_file_a ≠ evidence_file_b`).
+3. **The two evidence files are not content-duplicates:** `content_hash_a ≠ content_hash_b` (SHA-256 computed at upload). Identical bytes under different filenames count as ONE source.
+
+A failed independence check records a reason:
+
+- `same_analyst` — both indicators' reports were authored by the same Analyst.
+- `same_evidence_file` — both indicators derive from the same evidence file.
+- `duplicate_evidence_content` — the two evidence files have identical content hashes.
+
+```typescript
+interface IndependenceCheckResult {
+  isIndependent: boolean;
+  reason?: "same_analyst" | "same_evidence_file" | "duplicate_evidence_content";
+}
+
+function checkIndependence(
+  indicatorAId: string,
+  indicatorBId: string
+): Promise<IndependenceCheckResult>;
+```
+
+**Corroboration escalation rule:** an indicator may only reach `corroborated` when `corroborated` support consists of at least two independent sources per the three conditions above, and **only `exact_match` evidence counts toward corroboration**. `similarity_lead` relationships never establish corroboration of anything — they are potential leads only and carry no automated confidence. `human-reviewed` is a separate status reachable only by an explicit Analyst action; the system never sets it automatically.
+
+### Investigation Report Generator Interface
+
+```typescript
+interface GenerateReportInput {
+  reportIds: string[];
+  analystId: string;
+}
+
+interface GeneratedReport {
+  title: string;
+  summary: string;
+  citedIndicators: string[];   // indicator IDs mentioned in summary
+  citedSourceReports: string[];
+  disclaimer: string;          // "leads, not legal determinations" (Req 10.2)
+}
+
+// Uses the SummaryProvider selected via env (SUMMARY_PROVIDER / SUMMARY_MODEL).
+// Throws CitationValidationError if AI summary lacks citations.
+function generateInvestigationReport(
+  input: GenerateReportInput
+): Promise<GeneratedReport>;
+```
+
+### Citation Validation Rule
+
+Before persisting or returning an Investigation Report, `reportGenerator.ts` performs a citation check:
+
+1. The AI prompt instructs the model to include `[[indicator:<id>]]` and `[[report:<id>]]` citation markers in the summary text.
+2. After receiving the AI response, the generator extracts all citation markers with a regex.
+3. If the extracted set is empty, or if any `reportId` from `input.reportIds` is absent from the citations, `CitationValidationError` is thrown and generation is blocked (Requirement 7.3).
+4. The error message is propagated to the Analyst UI.
+
+---
+
+## Data Models
+
+### Entity Relationship Diagram
+
+```mermaid
+erDiagram
+    analysts {
+        uuid id PK
+        text email
+        timestamptz created_at
+    }
+
+    scam_reports {
+        uuid id PK
+        uuid analyst_id FK
+        text title
+        text description
+        text status
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    evidence_files {
+        uuid id PK
+        uuid report_id FK
+        text file_name
+        text storage_path
+        text mime_type
+        int size_bytes
+        text content_hash
+        text extraction_status
+        text extraction_error
+        timestamptz uploaded_at
+    }
+
+    indicators {
+        uuid id PK
+        uuid report_id FK
+        uuid evidence_file_id FK
+        text indicator_type
+        text raw_value
+        text normalized_value
+        text normalization_rule
+        text extraction_method
+        text extraction_model_id
+        uuid extracted_by_analyst_id FK
+        timestamptz extraction_timestamp
+        text review_status
+        text corroboration_level
+        float confidence_score
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    relationships {
+        uuid id PK
+        uuid report_a_id FK
+        uuid report_b_id FK
+        uuid indicator_a_id FK
+        uuid indicator_b_id FK
+        text relationship_type
+        text shared_normalized_value
+        float similarity_score
+        text normalization_rule
+        text similarity_algorithm
+        timestamptz discovery_timestamp
+        text review_status
+        text corroboration_level
+    }
+
+    indicator_corroboration_evidence {
+        uuid id PK
+        uuid indicator_id FK
+        uuid supporting_indicator_id FK
+        boolean is_independent
+        text independence_failure_reason
+        timestamptz recorded_at
+    }
+
+    analyst_audit_log {
+        uuid id PK
+        uuid analyst_id FK
+        text action_type
+        text target_table
+        uuid target_id
+        jsonb before_state
+        jsonb after_state
+        timestamptz performed_at
+    }
+
+    investigation_reports {
+        uuid id PK
+        uuid created_by_analyst_id FK
+        text title
+        text summary_text
+        jsonb cited_indicator_ids
+        jsonb cited_report_ids
+        text disclaimer
+        timestamptz generated_at
+    }
+
+    investigation_report_sources {
+        uuid investigation_report_id FK
+        uuid scam_report_id FK
+    }
+
+    scam_reports ||--o{ evidence_files : "has"
+    scam_reports ||--o{ indicators : "produces"
+    evidence_files ||--o{ indicators : "source of"
+    analysts ||--o{ scam_reports : "authors"
+    analysts ||--o{ indicators : "enters manually"
+    indicators ||--o{ indicator_corroboration_evidence : "supported by"
+    scam_reports ||--o{ relationships : "report_a"
+    scam_reports ||--o{ relationships : "report_b"
+    indicators ||--o{ relationships : "indicator_a"
+    indicators ||--o{ relationships : "indicator_b"
+    analysts ||--o{ analyst_audit_log : "performs"
+    investigation_reports ||--o{ investigation_report_sources : "covers"
+    scam_reports ||--o{ investigation_report_sources : "included in"
+```
+
+### PostgreSQL DDL (key tables)
+
+```sql
+-- Enum types
+CREATE TYPE indicator_type_enum AS ENUM (
+  'url', 'phone_number', 'social_media_account',
+  'company_identity', 'crypto_wallet_address'
+);
+
+CREATE TYPE corroboration_level_enum AS ENUM (
+  'unverified', 'corroborated', 'human-reviewed', 'disputed', 'invalidated'
+);
+
+CREATE TYPE relationship_type_enum AS ENUM ('exact_match', 'similarity_lead');
+
+-- Core tables
+CREATE TABLE scam_reports (
+  id                uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  analyst_id        uuid NOT NULL REFERENCES auth.users(id),
+  title             text NOT NULL,
+  description       text NOT NULL,
+  status            text NOT NULL DEFAULT 'active',
+  created_at        timestamptz NOT NULL DEFAULT now(),
+  updated_at        timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE evidence_files (
+  id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  report_id    uuid NOT NULL REFERENCES scam_reports(id) ON DELETE RESTRICT,
+  file_name    text NOT NULL,
+  storage_path text NOT NULL,
+  mime_type    text,
+  size_bytes   int,
+  content_hash text NOT NULL,          -- SHA-256, computed at upload
+  extraction_status text NOT NULL DEFAULT 'pending',  -- pending|succeeded|failed
+  extraction_error text,
+  uploaded_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX evidence_files_content_hash_idx ON evidence_files (content_hash);
+
+CREATE TABLE indicators (
+  id                        uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  report_id                 uuid NOT NULL REFERENCES scam_reports(id) ON DELETE RESTRICT,
+  evidence_file_id          uuid REFERENCES evidence_files(id),
+  indicator_type            indicator_type_enum NOT NULL,
+  raw_value                 text NOT NULL,
+  normalized_value          text NOT NULL,
+  normalization_rule        text NOT NULL,
+  extraction_method         text NOT NULL,  -- AI model ID or 'manual_entry'
+  extraction_model_id       text,           -- NULL for manual entry
+  extracted_by_analyst_id   uuid REFERENCES auth.users(id),
+  extraction_timestamp      timestamptz NOT NULL DEFAULT now(),
+  review_status             text NOT NULL DEFAULT 'pending',
+  corroboration_level       corroboration_level_enum NOT NULL DEFAULT 'unverified',
+  confidence_score          float,
+  original_extraction_value text,          -- preserved when Analyst edits
+  created_at                timestamptz NOT NULL DEFAULT now(),
+  updated_at                timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE relationships (
+  id                    uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  report_a_id           uuid NOT NULL REFERENCES scam_reports(id),
+  report_b_id           uuid NOT NULL REFERENCES scam_reports(id),
+  indicator_a_id        uuid NOT NULL REFERENCES indicators(id),
+  indicator_b_id        uuid NOT NULL REFERENCES indicators(id),
+  relationship_type     relationship_type_enum NOT NULL,
+  shared_normalized_value text NOT NULL,
+  similarity_score      float NOT NULL DEFAULT 1.0,
+  normalization_rule    text,           -- required for exact_match; NULL for similarity_lead
+  similarity_algorithm  text,           -- required for similarity_lead; NULL for exact_match
+  discovery_timestamp   timestamptz NOT NULL DEFAULT now(),
+  review_status         text NOT NULL DEFAULT 'active',
+  corroboration_level   corroboration_level_enum NOT NULL DEFAULT 'unverified',
+
+  -- (a) canonical ordering prevents duplicate pairs:
+  -- report_a_id is always LEAST(a,b), report_b_id is always GREATEST(a,b)
+  CONSTRAINT ordered_reports     CHECK (report_a_id < report_b_id),
+  -- (c) no self-relationships
+  CONSTRAINT different_reports   CHECK (report_a_id <> report_b_id),
+  -- (d) exactly one of normalization_rule / similarity_algorithm must be provided
+  CONSTRAINT metadata_completeness CHECK (
+    (relationship_type = 'exact_match'    AND normalization_rule IS NOT NULL AND similarity_algorithm IS NULL) OR
+    (relationship_type = 'similarity_lead' AND similarity_algorithm IS NOT NULL AND normalization_rule IS NOT NULL)
+  )
+);
+
+-- (a) unique index on canonical report pair + shared indicator pair prevents duplicates
+CREATE UNIQUE INDEX relationships_unique_pair
+  ON relationships (report_a_id, report_b_id, indicator_a_id, indicator_b_id);
+
+-- (b) Application-level transactional check in matchingEngine before INSERT:
+--     validate that indicator_a.report_id = report_a_id AND indicator_b.report_id = report_b_id.
+--     (Cannot be a FK-only DB constraint since it crosses table rows; enforced in service layer
+--      and recorded in an integration test.)
+
+-- (e) similarity_lead NEVER escalates corroboration; enforced in independenceChecker + application layer.
+--     similarity_lead relationships hold corroboration_level = 'unverified' permanently by convention.
+
+CREATE TABLE indicator_corroboration_evidence (
+  id                         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  indicator_id               uuid NOT NULL REFERENCES indicators(id),
+  supporting_indicator_id    uuid NOT NULL REFERENCES indicators(id),
+  is_independent             boolean NOT NULL,
+  independence_failure_reason text,
+  recorded_at                timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE analyst_audit_log (
+  id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  analyst_id    uuid REFERENCES auth.users(id),
+  action_type   text NOT NULL,  -- e.g. 'confirm_indicator', 'dispute_relationship'
+  target_table  text NOT NULL,
+  target_id     uuid NOT NULL,
+  before_state  jsonb,
+  after_state   jsonb,
+  performed_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE investigation_reports (
+  id                     uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  created_by_analyst_id  uuid NOT NULL REFERENCES auth.users(id),
+  title                  text NOT NULL,
+  summary_text           text NOT NULL,
+  cited_indicator_ids    jsonb NOT NULL DEFAULT '[]',
+  cited_report_ids       jsonb NOT NULL DEFAULT '[]',
+  disclaimer             text NOT NULL,
+  generated_at           timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE investigation_report_sources (
+  investigation_report_id uuid NOT NULL REFERENCES investigation_reports(id),
+  scam_report_id          uuid NOT NULL REFERENCES scam_reports(id),
+  PRIMARY KEY (investigation_report_id, scam_report_id)
+);
+```
+
+### Provenance Integrity (Requirement 14.2)
+
+**Immutable original extraction values.** `indicators.original_extraction_value` and `indicators.extraction_method` / `extraction_timestamp` / `extracted_by_analyst_id` are provenance fields. A BEFORE UPDATE trigger rejects any UPDATE that modifies these fields (only `raw_value` — the Analyst-corrected current value — `review_status`, and `corroboration_level` are mutable):
+
+```sql
+CREATE OR REPLACE FUNCTION protect_indicator_provenance()
+RETURNS trigger AS $$
+BEGIN
+  IF NEW.original_extraction_value IS DISTINCT FROM OLD.original_extraction_value
+     OR NEW.extraction_method IS DISTINCT FROM OLD.extraction_method
+     OR NEW.extraction_timestamp IS DISTINCT FROM OLD.extraction_timestamp
+     OR NEW.extracted_by_analyst_id IS DISTINCT FROM OLD.extracted_by_analyst_id
+     OR NEW.extraction_model_id IS DISTINCT FROM OLD.extraction_model_id THEN
+    RAISE EXCEPTION 'provenance fields are immutable';
+  END IF;
+  RETURN NEW;
+END; $$ LANGUAGE plpgsql;
+
+CREATE TRIGGER indicator_provenance_guard
+  BEFORE UPDATE ON indicators
+  FOR EACH ROW EXECUTE FUNCTION protect_indicator_provenance();
+```
+
+**Append-only audit.** `analyst_audit_log` supports INSERT and SELECT only; DELETE and UPDATE are rejected at the policy layer (below). Provenance-changing actions insert a NEW audit entry rather than rewriting an existing one.
+
+**Transactional matching insert.** `matchingEngine.runMatching` wraps each relationship INSERT together with its indicator-membership validation in a single transaction (Supabase client `.insert()` preceded by a validation SELECT of both indicators' `report_id`); on any validation failure the whole match for that pair is discarded and logged, never partially committed.
+
+### Corroboration Level Transition Rules
+
+| From | To | Trigger |
+|---|---|---|
+| `unverified` | `corroborated` | System: indicator matched by ≥ 2 **independent** sources via **exact_match** only (different analysts, distinct evidence files, non-duplicate content hashes); `similarity_lead` relationships do NOT contribute |
+| `unverified` | `human-reviewed` | Analyst explicit confirmation action only — the system never sets this automatically |
+| `corroborated` | `human-reviewed` | Analyst explicit confirmation action only |
+| `*` | `disputed` | Analyst marks as disputed |
+| `*` | `invalidated` | Analyst marks as invalidated |
+
+Transitions are recorded in `analyst_audit_log` for all human-initiated changes, and in `indicator_corroboration_evidence` for automated corroboration events.
+
+### Row-Level Security Policies
+
+All tables enable RLS. Writes to shared reference data (indicators, relationships, corroboration evidence) go through the service-role client inside authenticated Server Actions; reads are RLS-scoped per table:
+
+```sql
+-- scam_reports: Analysts read all; insert own; no deletes
+ALTER TABLE scam_reports ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "read_all_reports" ON scam_reports FOR SELECT
+  USING (auth.role() = 'authenticated');
+CREATE POLICY "insert_own_reports" ON scam_reports FOR INSERT
+  WITH CHECK (analyst_id = auth.uid());
+-- DELETE: no policy → no delete via anon/user keys
+
+-- indicators: read all; service-role inserts/updates
+ALTER TABLE indicators ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "read_all_indicators" ON indicators FOR SELECT
+  USING (auth.role() = 'authenticated');
+
+-- relationships: read all; service-role writes
+ALTER TABLE relationships ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "read_all_relationships" ON relationships FOR SELECT
+  USING (auth.role() = 'authenticated');
+
+-- evidence_files: analysts read metadata for reports they can see;
+-- insert own; no update/delete via user keys
+ALTER TABLE evidence_files ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "read_evidence_metadata" ON evidence_files FOR SELECT
+  USING (auth.role() = 'authenticated');
+CREATE POLICY "insert_own_evidence" ON evidence_files FOR INSERT
+  WITH CHECK (
+    EXISTS (SELECT 1 FROM scam_reports r
+            WHERE r.id = evidence_files.report_id
+              AND r.analyst_id = auth.uid())
+  );
+
+-- analyst_audit_log: APPEND-ONLY. Analysts read their own entries;
+-- inserts allowed (service-role mostly); no UPDATE or DELETE policies →
+-- append-only at the DB level for user and anon keys.
+ALTER TABLE analyst_audit_log ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "read_own_audit" ON analyst_audit_log FOR SELECT
+  USING (analyst_id = auth.uid());
+CREATE POLICY "insert_audit" ON analyst_audit_log FOR INSERT
+  WITH CHECK (analyst_id = auth.uid() OR auth.role() = 'service_role');
+
+-- investigation_reports: author reads own; all authenticated read;
+-- service-role persists (after citation validation)
+ALTER TABLE investigation_reports ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "read_investigation_reports" ON investigation_reports FOR SELECT
+  USING (auth.role() = 'authenticated');
+```
+
+**Evidence storage access (Requirement 15.1/15.4).** The evidence bucket is **private** (no public bucket, no unrestricted access). Analysts never read bucket objects directly; the Server Action issues **signed URLs** (short-lived, e.g., 60-second `createSignedUrl`) scoped to the requested storage path, only after `getUser()` auth and confirming the requester is an authenticated Analyst. Report owners additionally may download their own uploaded evidence via the same signed-URL route.
+
+**Service-role authorization guard.** Any Server Action / Route Handler that uses the admin client must, in order: (1) create SSR client, (2) `getUser()` → confirm authenticated Analyst, (3) authorize the specific operation (e.g., "matching engine may write relationships; it may only write rows referencing validated indicator/report pairs"), (4) then use the admin client. This guard lives in a shared helper (`lib/supabase/requireAnalyst.ts`) so no call site can skip it.
+
+---
+
+## Correctness Properties
+
+*A property is a characteristic or behavior that should hold true across all valid executions of a system — essentially, a formal statement about what the system should do. Properties serve as the bridge between human-readable specifications and machine-verifiable correctness guarantees.*
+
+The reflection consolidated overlapping criteria: indicator provenance requirements (2.3, 2.7, 8.1, 14.2) collapse into one property; relationship provenance (3.4, 8.3) into another; matching criteria (3.1, 3.2, 3.5) into matching correctness; corroboration enum validity (4.4) folds into the independence property.
+
+### Property 1: Normalization Idempotence
+
+*For any* indicator type and raw value accepted by a normalizer, `normalize(normalize(x))` SHALL equal `normalize(x)`.
+
+**Validates: Requirements 3.3**
+
+### Property 2: Phone E.164 Round Trip
+
+*For any* phone number string that the E.164 normalizer accepts as valid, parsing the normalized result back as E.164 SHALL yield the same canonical representation.
+
+**Validates: Requirements 3.3**
+
+### Property 3: Matching Correctness
+
+*For any* set of stored indicators, the matching engine SHALL create an exact_match relationship for every pair of reports sharing an identical normalized indicator, and SHALL create no relationship between any pair of reports whose indicators share neither identical normalized values nor similarity above the threshold.
+
+**Validates: Requirements 3.1, 3.2, 3.5**
+
+### Property 4: Match Type Assignment
+
+*For any* indicator pair evaluated by the matching engine, exactly one relationship type SHALL be assigned (never both), the assignment SHALL be symmetric under swapping A and B, and the similarity score SHALL be 1.0 for exact_match and in (0, 1) for similarity_lead.
+
+**Validates: Requirements 3.6**
+
+### Property 5: Indicator Provenance Completeness
+
+*For any* indicator stored by the platform (AI-extracted or manually entered), the record SHALL contain non-null values for `report_id`, `evidence_file_id` (or explicit manual-entry reference), `extraction_method` (an AI model identifier or `manual_entry`), `extraction_timestamp`, and `review_status`.
+
+**Validates: Requirements 2.3, 2.7, 2.8, 8.1, 14.2**
+
+### Property 6: Relationship Provenance Completeness
+
+*For any* relationship record created by the matching engine, the record SHALL contain non-null values for `relationship_type`, the shared indicators and their source reports, the normalization rule (exact) or similarity algorithm (lead), `discovery_timestamp`, and `review_status`.
+
+**Validates: Requirements 3.4, 8.3, 14.2**
+
+### Property 7: Corroboration Requires Independence
+
+*For any* indicator whose corroboration_level is `corroborated`, at least two supporting indicators SHALL exist via **exact_match** relationships, from reports authored by different Analysts, drawn from distinct evidence files with **non-identical content hashes**; no indicator lacking such support, and no indicator supported only by similarity_lead evidence, SHALL ever hold `corroborated` status.
+
+**Validates: Requirements 4.4, 4.5**
+
+### Property 8: Independence Failure Reason Recorded
+
+*For any* independence check that fails, the recorded reason SHALL be non-null and SHALL be one of `"same_analyst"`, `"same_evidence_file"`, or `"duplicate_evidence_content"`, and the indicator SHALL remain at `unverified`. Additionally, *for any* pair of evidence files with identical content hashes, an independence check over indicators derived from those files SHALL fail.
+
+**Validates: Requirements 4.6**
+
+### Property 9: Edit Preserves Original Extraction
+
+*For any* indicator edited by an Analyst, the original AI-extracted value SHALL be retained in the record as provenance alongside the corrected value.
+
+**Validates: Requirements 2.6**
+
+### Property 10: Missing Description Rejected
+
+*For any* report submission where the description is empty or whitespace-only, the submission SHALL be rejected with a validation error that identifies the description field, and no report SHALL be stored.
+
+**Validates: Requirements 1.5**
+
+### Property 11: Confidence Threshold Flagging
+
+*For any* extracted indicator with confidence below 0.5, the indicator SHALL be marked `unverified` and flagged for review; for any indicator with confidence at or above 0.5, the flagged state SHALL NOT be set.
+
+**Validates: Requirements 2.4**
+
+### Property 12: Citation Blocking
+
+*For any* AI-generated investigation summary, report generation SHALL be blocked if and only if the summary's citations do not cover every requested source report and at least one shared indicator.
+
+**Validates: Requirements 7.3**
+
+### Property 13: No Self-Relationships
+
+*For any* relationship stored by the platform, `report_a_id` SHALL NOT equal `report_b_id`, and no duplicate relationship SHALL exist for the same unordered report pair and shared indicator.
+
+**Validates: Requirements 3.2**
+
+### Property 14: Human-Reviewed Audit Completeness
+
+*For any* indicator or relationship whose corroboration_level is `human-reviewed`, an audit record SHALL exist identifying the confirming Analyst and the confirmation timestamp.
+
+**Validates: Requirements 4.7**
+
+---
+
+## Error Handling
+
+### AI Extraction Failures (Requirement 2.5)
+
+- The `extractionService.ts` wraps the AI API call in a try/catch with a 30-second timeout.
+- On failure (network error, rate limit, malformed response), the service returns `{ success: false, error: string }`.
+- The Server Action persists the report and evidence records, sets an `extraction_status = 'failed'` field on the report, and returns the error message to the Analyst UI.
+- The Analyst is shown a banner: "Extraction failed — you can add indicators manually or retry."
+- A retry endpoint (`/api/extract/retry/[reportId]`) allows re-triggering extraction without re-uploading.
+
+### Confidence Below Threshold (Requirement 2.4)
+
+- Indicators with `confidence_score < 0.5` are stored with `review_status = 'flagged'` and `corroboration_level = 'unverified'`.
+- The extraction review UI highlights flagged indicators with a yellow warning badge.
+- Flagged indicators still participate in matching so that potential leads are not silently dropped, but the graph displays them with a dashed border.
+
+### Citation Validation Failure (Requirement 7.3)
+
+- If the AI summary contains no citation markers, `CitationValidationError` is thrown.
+- The Investigation Report is NOT persisted.
+- The Analyst UI displays: "Report generation blocked — the AI summary did not include citations to source indicators and reports. Please retry or narrow your selection."
+
+### Supabase / Storage Failures
+
+- File upload failures during evidence attachment surface as individual file errors; already-uploaded files are retained.
+- Database constraint violations (e.g., attempting to delete a report with active relationships) return a 409 Conflict with a human-readable message.
+
+### Matching Engine Errors
+
+- Matching runs in-request after the report, evidence, and indicator writes complete (awaited async processing in the same Server Action response cycle). If matching fails, the report and its indicators are still saved and the report is shown as "matching pending."
+- No background queue exists; recovery is user-driven: the report page offers a **Retry Matching** action that re-invokes `runMatching(reportId)` (idempotent — the unique-pair index makes re-runs safe).
+
+---
+
+## Testing Strategy
+
+### Unit Tests (Vitest)
+
+Target the pure logic layer with example-based and property-based tests. No network or database calls.
+
+**Files to cover:**
+
+| Module | Test focus |
+|---|---|
+| `lib/matching/normalization.ts` | Each normalizer (URL, phone, etc.) with concrete examples and edge cases |
+| `lib/matching/matchingEngine.ts` | exact_match and similarity_lead detection with mocked normalizer output |
+| `lib/matching/independenceChecker.ts` | Independence logic with mocked DB results |
+| `lib/extraction/extractionService.ts` | Request building, response parsing, confidence thresholds (mocked AI API) |
+| `lib/investigation/reportGenerator.ts` | Citation extraction regex; `CitationValidationError` on missing citations |
+
+### Property-Based Tests (fast-check, min 100 iterations each)
+
+Each property test runs `fc.check` with at least 100 generated examples and is tagged with:
+`// Feature: gsin-fraud-intelligence-platform, Property N: <property text>`
+
+| Property | Test description |
+|---|---|
+| Property 1 (Normalization Idempotence) | Generate arbitrary strings for each indicator type; assert `normalize(normalize(x)) === normalize(x)` |
+| Property 2 (Phone E.164 Round Trip) | Generate valid phone number strings; assert `parseE164(normalizePhone(x)) ≡ normalizePhone(x)` |
+| Property 3 (Matching Correctness) | Generate sets of indicators with known overlaps; assert exact_match relationships exist for identical pairs and no spurious relationships for unrelated pairs |
+| Property 4 (Match Type Assignment) | Generate indicator pairs; assert exactly one type assigned, symmetry holds under A/B swap, score is 1.0 for exact and in (0,1) for lead |
+| Property 5 (Indicator Provenance Completeness) | Generate IndicatorExtractionResult objects; assert all required provenance fields are non-null after storage mapping |
+| Property 6 (Relationship Provenance Completeness) | Generate MatchResult objects; assert all required provenance fields are non-null in the resulting relationship record |
+| Property 7 (Corroboration Requires Independence) | Generate corroboration evidence sets with varying analyst, evidence-file, and content-hash combinations; assert corroborated status is only reached when ≥ 2 independent (distinct analysts, distinct files, distinct hashes) exact_match sources exist |
+| Property 8 (Independence Failure Reason Recorded) | Generate non-independent evidence pairs (shared analyst, shared file, or identical content hash); assert reason is always one of the three values and indicator stays `unverified` |
+| Property 9 (Edit Preserves Original) | Generate indicator edit operations; assert original extraction value is always retained alongside the new value |
+| Property 10 (Missing Description Rejected) | Generate form inputs with empty/whitespace descriptions; assert all are rejected and no report is stored |
+| Property 11 (Confidence Threshold Flagging) | Generate confidence scores across the full [0,1] range; assert flagged iff score < 0.5 |
+| Property 12 (Citation Blocking) | Generate AI summary texts with and without citation markers; assert blocked iff citations are incomplete |
+| Property 13 (No Self-Relationships) | Generate matching runs with any indicator set; assert `report_a_id !== report_b_id` and no duplicate relationship for same unordered pair + indicator |
+| Property 14 (Human-Reviewed Audit Completeness) | Generate confirmation sequences; assert every human-reviewed record has a corresponding audit log entry with analyst ID and timestamp |
+
+### Integration Tests (Vitest + Supabase local dev)
+
+Run against a local Supabase instance (`supabase start`). Cover:
+
+- Full report submission with mock AI extraction response → verify indicators stored with correct provenance.
+- Matching pipeline: insert two reports with shared indicators → verify relationship record created.
+- RLS enforcement: verify anon requests are rejected; verify authenticated reads succeed.
+- Evidence file upload → storage path recorded; file retrievable.
+- Corroboration level transition: insert two independent indicators for same value → verify level upgrades to `corroborated`.
+
+### End-to-End MVP Core Test (Playwright)
+
+Verify the unbreakable chain against the seeded synthetic data:
+
+1. Sign in as a seeded Analyst.
+2. Load the seed data (or assert it is already loaded).
+3. Navigate to the Investigation Graph.
+4. Assert graph contains ≥ 3 report nodes and ≥ 1 exact_match edge and ≥ 1 similarity_lead edge.
+5. Click an exact_match edge → assert detail panel shows shared indicator, source reports, and evidence links.
+6. Click a similarity_lead edge → assert label reads "Potential Lead", not "Confirmed".
+7. Click an evidence link → assert evidence viewer opens.
+
+### Secondary Feature Tests
+
+Investigation Report generation and dashboard analytics are tested independently and must not import or depend on graph rendering code, ensuring their test failures cannot cascade to MVP core tests.
+
+---
+
+## Seed Script Design
+
+### File: `scripts/seed.ts` (Node.js / tsx)
+
+The seed script uses the Supabase service-role client and is run via `npx tsx scripts/seed.ts`. It is idempotent: it checks for existing seed data by a known `title` before inserting.
+
+### Three Synthetic Investment Scam Reports
+
+**Report A — "NovaTrade Capital"**
+
+- Narrative: Victim received cold-call from "NovaTrade Capital" promising 40% annual returns on crypto trading. Transferred funds to wallet. Contact then ceased.
+- Indicators:
+  - URL: `https://novatrade-capital.com/invest` (exact match shared with Report B)
+  - Phone: `+1 555 0147` → E.164: `+15550147` (exact match shared with Report C; +1 555-01xx is the reserved fictional range)
+  - Social: `@NovaTradeCapital` on Telegram (exact match shared with Report B)
+  - Company: `NovaTrade Capital LLC` (exact match shared with Report B and C)
+  - Crypto wallet: `bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh` (unique to A)
+- Evidence: `evidence-a1.txt` (fabricated chat log)
+
+**Report B — "NovaTrade Investments"**
+
+- Narrative: Victim discovered investment platform via Instagram ad. Deposited funds; withdrawal requests were blocked citing "tax clearance fees."
+- Indicators:
+  - URL: `https://novatrade-capital.com/invest` (exact match with A)
+  - URL: `https://novatrade-investments.net/portal` (similarity lead with Report C — same subdomain path, different TLD: `.net` vs `.org`)
+  - Social: `@NovaTradeCapital` on Telegram (exact match with A)
+  - Company: `NovaTrade Capital LLC` (exact match with A and C)
+  - Phone: `+44 1632 960123` → E.164: `+441632960123` (unique to B; +44 1632 960xxx is the UK reserved fictional range)
+- Evidence: `evidence-b1.txt` (fabricated email thread), `evidence-b2.txt` (fabricated withdrawal rejection notice)
+
+**Report C — "Global Nova Investments"**
+
+- Narrative: Victim was introduced through a WhatsApp group to a "Global Nova Investments" scheme guaranteeing returns. Losses resulted after funds were transferred.
+- Indicators:
+  - URL: `https://novatrade-investments.org/portal` (similarity lead with Report B — `.org` vs `.net`)
+  - Phone: `+1 555 0147` → E.164: `+15550147` (exact match with A)
+  - Company: `NovaTrade Capital LLC` (exact match with A and B)
+  - Social: `@GlobalNovaInvest` on WhatsApp (unique to C)
+  - Crypto wallet: `0x71C7656EC7ab88b098defB751B7401B5f6d8976F` (unique to C)
+- Evidence: `evidence-c1.txt` (fabricated WhatsApp transcript)
+
+**Phone validity note.** All seed phone numbers use officially reserved fictional ranges (+1 555-01xx per RFC-limitation conventions for North America, +44 1632 960xxx for the UK). They are validated with `libphonenumber-js` and pass `isValid()`; format validity confirms only a syntactically valid number, not that it is real or assigned.
+
+### Expected Relationships After Seeding
+
+| Relationship | Type | Shared Indicator |
+|---|---|---|
+| A ↔ B | `exact_match` | URL `novatrade-capital.com/invest` |
+| A ↔ B | `exact_match` | Telegram `@NovaTradeCapital` |
+| A ↔ B | `exact_match` | Company `NovaTrade Capital LLC` |
+| A ↔ C | `exact_match` | Phone `+15550147` |
+| A ↔ C | `exact_match` | Company `NovaTrade Capital LLC` |
+| B ↔ C | `exact_match` | Company `NovaTrade Capital LLC` |
+| B ↔ C | `similarity_lead` | URL `novatrade-investments.net/portal` ≈ `novatrade-investments.org/portal` |
+
+### Seed Script Steps
+
+1. Create a service-role Supabase client using `SUPABASE_SERVICE_ROLE_KEY`.
+2. Upsert two seed Analyst accounts (email/password) via `supabase.auth.admin.createUser`.
+3. Insert Reports A, B, C (Analyst 1 authors A and B; Analyst 2 authors C — enabling independence checks).
+4. Upload evidence text files to Supabase Storage under `evidence/<reportId>/<filename>`.
+5. Insert `evidence_files` records.
+6. Insert `indicators` with all provenance fields; mark `extraction_method = 'seed_script'`.
+7. Run `matchingEngine.runMatching` for each report to generate relationships, or insert relationships directly with `extraction_method = 'seed_script'`.
+8. Log inserted record counts and confirm no errors.
+
+---
+
+## Security
+
+### Environment Variables
+
+All secrets are stored in `.env.local` (local) and Vercel environment variables (production). No secrets are embedded in source code or committed to the repository.
+
+Required variables:
+
+```
+NEXT_PUBLIC_SUPABASE_URL=
+NEXT_PUBLIC_SUPABASE_ANON_KEY=
+SUPABASE_SERVICE_ROLE_KEY=        # server-only, never NEXT_PUBLIC_
+EXTRACTION_PROVIDER=openai        # openai | anthropic
+EXTRACTION_MODEL=                 # e.g. gpt-4o-2024-11-20 (no hard-coded default in code)
+SUMMARY_PROVIDER=openai
+SUMMARY_MODEL=
+AI_API_KEY=                       # server-only
+AI_API_BASE_URL=
+NEXT_PUBLIC_APP_URL=
+```
+
+> `EXTRACTION_MODEL` and `SUMMARY_MODEL` have no hard-coded fallback in source code. If unset, the application fails with a startup-time configuration error rather than silently using a stale model version.
+
+### HTTPS
+
+Vercel enforces HTTPS on all deployments. Local development uses `next dev` over HTTP; Supabase's TLS handles DB and storage connections in all environments.
+
+### Evidence File Upload Constraints (Requirement 15.4)
+
+Validated in the Server Action before passing to Supabase Storage:
+
+| Constraint | Rule |
+|---|---|
+| Allowed MIME types | `image/png`, `image/jpeg`, `image/gif`, `application/pdf`, `text/plain`, `text/csv` |
+| Maximum file size | 10 MB per file |
+| Maximum files per report | 10 files |
+
+If a file fails validation, the upload is rejected with a descriptive error; already-uploaded files in the same batch are retained.
+
+### SQL Injection
+
+All database interactions use the Supabase client's parameterized query builder. Raw SQL strings are only used in migration files, never in application code.
+
+### Input Sanitization
+
+Report title and description fields are sanitized server-side (strip null bytes, enforce max length 10,000 characters). Indicator raw values are stored as-is; they are always rendered as text, never evaluated.
+
+## Design Limitations
+
+1. **Hash-based evidence deduplication catches identical copies only.** A file re-encoded, re-screenshotted, cropped, or converted (e.g., PNG → JPEG, PDF re-export) produces a different SHA-256 hash and is not recognized as a duplicate source. Perceptual/near-duplicate hashing is deliberately out of MVP scope; the three-condition independence check (analyst, file, hash) is a best-effort guard, not proof of independence.
+2. **VLM extraction quality varies.** Image evidence is transcribed by a vision-language model; transcription of screenshots with small text, non-Latin scripts, or stylized UI may be incomplete or hallucinated. Low-confidence indicators are flagged and never treated as corroborated, but Analyst review is the real quality gate.
+3. **PDF extraction limited to the text layer.** `unpdf` reads embedded text only; scanned/image-only PDFs yield no text (recorded as `extraction_failed`). No OCR fallback exists in the MVP.
+4. **MVP transactional scope.** Supabase JS does not expose arbitrary multi-statement transactions; "transactional validation" for relationship creation means validate-then-insert sequences per pair plus DB constraints (unique index, CHECKs). A concurrent double-insert between validation and insert is still caught by the unique index, but the application-level cross-row checks (indicator belongs to report) run before the insert, not atomically with it. A Postgres function via RPC can close this gap if needed post-MVP.
+5. **In-request processing time.** Extraction (LLM calls, possibly per-image) plus matching run inside the submission request; Vercel serverless function timeouts (10s default on hobby, 60s+ configurable) bound how much evidence can be processed per submission. Batches near the 10-file limit with many images may need Analyst retry of extraction for remaining files.
+6. **Phone validation is syntactic.** `libphonenumber-js` `isValid()` confirms format plausibility only — not that a number is real, assigned, or reachable.
+7. **Auth session refresh depends on middleware.** Route protection is enforced by `middleware.ts` plus per-action `getUser()` checks; a route accidentally omitted from the middleware matcher is still protected by the Server Action guard, but Server Components rendering protected data should call `getUser()` themselves.
