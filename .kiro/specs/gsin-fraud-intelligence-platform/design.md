@@ -50,12 +50,14 @@ Pinned to compatible current stable ranges (install with `npm i <pkg>`; the rang
 | `cytoscape` | `^3.30.x` | Graph rendering |
 | `libphonenumber-js` | `^1.11.x` | Phone parse / validate / E.164 |
 | `unpdf` | `^1.x` | PDF text extraction (server-side) |
-| `vitest` | `^3.x` | Unit + property tests (`vitest --run`) |
+| `vitest` | `4.1.12` (exact) | Unit + property tests (`vitest --run`). Deviates from the original `^3.x` range for security — see note below |
 | `fast-check` | `^3.x` | Property-based testing |
 | `@playwright/test` | `^1.4x` | E2E tests |
 | `zod` | `^3.x` | Input validation |
 
 Do not install `@supabase/auth-helpers-nextjs` — it is deprecated and superseded by `@supabase/ssr`.
+
+**Vitest version deviation (security).** Vitest was originally specified as `^3.x`. Every Vitest 3.x release (latest 3.2.7) is affected by advisories with no 3.x fix: `tinypool` prototype-pollution gadgets leading to RCE (GHSA-5gmw-xhrv-c9v3, GHSA-85c8-ppgw-ccpr — critical) and `@vitest/mocker` path traversal / code injection (GHSA-82fw-gwwq-j7x9, GHSA-qxg6-89mg-rqv8 — moderate). Vitest is therefore pinned to exactly `4.1.12`, the first release outside all affected ranges and the nearest major. Vitest is a dev/test-only dependency and is not shipped in the application bundle. Because npm 10's dependency resolver crashes on Vitest 4's optional peer chain through Vite 8 (`@vitejs/devtools` → `vitest@*`), Vite — a required peer of Vitest 4 — is declared explicitly and pinned to `7.3.8` (devDependency plus an npm `overrides` entry).
 
 ---
 
