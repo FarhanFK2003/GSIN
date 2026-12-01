@@ -350,6 +350,12 @@ Per-type processing before indicator extraction:
 2. Size limit: 10 MB per file, 10 files per report.
 3. On validation failure: the file is rejected with a descriptive error; already-uploaded files in the same batch are retained.
 
+**Ten-file limit — concurrency-safe enforcement (Task 4).** An application-only "count then insert" check races: two concurrent submissions for the same report can both read 9 and both insert. The limit is therefore enforced inside the database transaction that creates the `evidence_files` row, serialized per report:
+
+- A `BEFORE INSERT` trigger on `evidence_files` (in a Task 4 migration, `gsin_private` schema, `SECURITY INVOKER`, `search_path = ''`) first takes a row lock on the parent report — `SELECT 1 FROM public.scam_reports WHERE id = NEW.report_id FOR NO KEY UPDATE` — then counts that report's `evidence_files` rows and raises `check_violation` when the count is already 10. `FOR NO KEY UPDATE` serializes concurrent evidence inserts for the *same* report only, without blocking foreign-key `KEY SHARE` locks or other reports. Under READ COMMITTED the count statement runs after the lock is granted, so it sees every row committed by the previous lock holder.
+- Because the rule lives in a trigger, it applies to every writer (Server Action, retry, seed script) and cannot be bypassed by a code path that forgets the check. The Server Action still pre-checks the count for a friendly error message, but the trigger is the authority.
+- Ordering with Storage: upload the object under its UUID path first, then insert the metadata row; if the insert is rejected (limit reached or any constraint), the Server Action deletes the just-uploaded object. Orphaned objects are thus possible only if that cleanup itself fails; a metadata row never points at a missing object.
+
 **Content hashing (corroboration independence):** every stored evidence file gets a SHA-256 `content_hash` computed at upload. Two files with identical content hashes are the **same source** for independence purposes, regardless of filename, report, or Analyst (see Corroboration and Independence below).
 
 **Extraction failure handling:** if a file's text extraction fails (corrupt PDF, unsupported encoding, provider error), the evidence file record is still retained with `extraction_status = 'failed'` and a recorded `extraction_error`; indicator extraction is skipped for that file and the report submission continues for other evidence. The Analyst sees a per-file error in the review UI and can retry. A report whose entire extraction fails keeps all report/evidence data (Requirement 2.5) with `extraction_status = 'failed'` at report level.
@@ -411,7 +417,7 @@ function normalizeIndicator(
 ): NormalizationResult | null; // null when unparseable/invalid
 ```
 
-Unparseable phone numbers are stored as raw indicators with `review_status = 'flagged'` and do not participate in matching.
+Unparseable phone numbers are stored as raw indicators with `review_status = 'flagged'` and do not participate in matching. Such rows keep `raw_value` and `original_extraction_value`, store `normalized_value = NULL`, and record the attempted rule in `normalization_rule` (e.g. `phone_e164_libphonenumber_v1`). The database enforces that a NULL `normalized_value` is always `flagged`, that `normalized_value` is never a blank string, and that no relationship can reference an indicator without a normalized value.
 
 ### Matching Engine Interface
 
@@ -661,8 +667,8 @@ CREATE TABLE indicators (
   evidence_file_id          uuid REFERENCES evidence_files(id),
   indicator_type            indicator_type_enum NOT NULL,
   raw_value                 text NOT NULL,
-  normalized_value          text NOT NULL,
-  normalization_rule        text NOT NULL,
+  normalized_value          text,           -- NULL when normalization fails (unparseable); row must be 'flagged'
+  normalization_rule        text NOT NULL,  -- rule applied, or attempted when normalization failed
   extraction_method         text NOT NULL,  -- AI model ID or 'manual_entry'
   extraction_model_id       text,           -- NULL for manual entry
   extracted_by_analyst_id   uuid REFERENCES auth.users(id),
@@ -684,7 +690,7 @@ CREATE TABLE relationships (
   relationship_type     relationship_type_enum NOT NULL,
   shared_normalized_value text NOT NULL,
   similarity_score      float NOT NULL DEFAULT 1.0,
-  normalization_rule    text,           -- required for exact_match; NULL for similarity_lead
+  normalization_rule    text,           -- required for both types (both compare normalized values)
   similarity_algorithm  text,           -- required for similarity_lead; NULL for exact_match
   discovery_timestamp   timestamptz NOT NULL DEFAULT now(),
   review_status         text NOT NULL DEFAULT 'active',
@@ -695,7 +701,8 @@ CREATE TABLE relationships (
   CONSTRAINT ordered_reports     CHECK (report_a_id < report_b_id),
   -- (c) no self-relationships
   CONSTRAINT different_reports   CHECK (report_a_id <> report_b_id),
-  -- (d) exactly one of normalization_rule / similarity_algorithm must be provided
+  -- (d) normalization_rule is always required; similarity_algorithm is required for
+  --     similarity_lead and must be NULL for exact_match (matches MatchResult above)
   CONSTRAINT metadata_completeness CHECK (
     (relationship_type = 'exact_match'    AND normalization_rule IS NOT NULL AND similarity_algorithm IS NULL) OR
     (relationship_type = 'similarity_lead' AND similarity_algorithm IS NOT NULL AND normalization_rule IS NOT NULL)
@@ -779,6 +786,13 @@ CREATE TRIGGER indicator_provenance_guard
 
 **Transactional matching insert.** `matchingEngine.runMatching` wraps each relationship INSERT together with its indicator-membership validation in a single transaction (Supabase client `.insert()` preceded by a validation SELECT of both indicators' `report_id`); on any validation failure the whole match for that pair is discarded and logged, never partially committed.
 
+**Relationship revalidation after indicator correction (Tasks 5.3 and 7.2).** The database validates a relationship against its indicators' normalized values only when the relationship is inserted. Analyst corrections (Task 5.3) may later change an indicator's `normalized_value`, including to or from `NULL`, so the application must re-evaluate relationships whenever that happens:
+
+- Whenever an indicator's `normalized_value` changes, every existing relationship referencing that indicator (as `indicator_a_id` or `indicator_b_id`) is re-evaluated against the matching rules: exact_match requires both normalized values to be identical and equal to `shared_normalized_value`; similarity_lead requires both to be non-NULL, different, and still similar under the recorded `similarity_algorithm`.
+- A relationship that no longer satisfies its rule must not remain presented as valid intelligence — in particular, never as a valid exact_match. It is moved into a review state via its mutable fields (`review_status`, and `corroboration_level` where the transition rules allow), for Analyst confirmation or invalidation; its immutable provenance columns are never rewritten and the row is never deleted. Any corroboration that relied on it is re-evaluated under the Corroboration Level Transition Rules.
+- Every resulting state change is appended to `analyst_audit_log` with before/after state, attributed to the correcting Analyst (or `NULL` for a system process).
+- Matching is then re-run for the corrected indicator. It is idempotent: the `relationships_unique_pair` index guarantees an indicator pair is never stored twice. Because relationship provenance is immutable, Task 7 must define how a stale row for a pair that matches again under new values is handled (for example, Analyst review restoring the active state, recorded in the audit log) without creating a duplicate.
+
 ### Corroboration Level Transition Rules
 
 | From | To | Trigger |
@@ -815,25 +829,19 @@ CREATE POLICY "read_all_relationships" ON relationships FOR SELECT
   USING (auth.role() = 'authenticated');
 
 -- evidence_files: analysts read metadata for reports they can see;
--- insert own; no update/delete via user keys
+-- NO insert/update/delete via user keys. Evidence metadata (incl. the
+-- server-computed content_hash used for independence checks) is created only
+-- by the service-role client inside the authorized upload Server Action.
 ALTER TABLE evidence_files ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "read_evidence_metadata" ON evidence_files FOR SELECT
   USING (auth.role() = 'authenticated');
-CREATE POLICY "insert_own_evidence" ON evidence_files FOR INSERT
-  WITH CHECK (
-    EXISTS (SELECT 1 FROM scam_reports r
-            WHERE r.id = evidence_files.report_id
-              AND r.analyst_id = auth.uid())
-  );
 
 -- analyst_audit_log: APPEND-ONLY. Analysts read their own entries;
--- inserts allowed (service-role mostly); no UPDATE or DELETE policies →
--- append-only at the DB level for user and anon keys.
+-- inserts only via the service-role workflow (no INSERT grant or policy for
+-- user keys); UPDATE / DELETE / TRUNCATE rejected by trigger for every role.
 ALTER TABLE analyst_audit_log ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "read_own_audit" ON analyst_audit_log FOR SELECT
   USING (analyst_id = auth.uid());
-CREATE POLICY "insert_audit" ON analyst_audit_log FOR INSERT
-  WITH CHECK (analyst_id = auth.uid() OR auth.role() = 'service_role');
 
 -- investigation_reports: author reads own; all authenticated read;
 -- service-role persists (after citation validation)

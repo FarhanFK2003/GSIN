@@ -30,7 +30,7 @@ Tasks are ordered so each step wires into the previous one: the database schema 
     - _Requirements: 14.2, 8.1_
 
   - [ ] 2.3 Create RLS policies
-    - Enable RLS on all tables with the design's policies: read-all for authenticated on reports/indicators/relationships/evidence metadata; insert-own on reports and evidence; append-only audit log; service-role-only writes to shared intelligence data
+    - Enable RLS on all tables with the design's policies: read-all for authenticated on reports/indicators/relationships/evidence metadata; insert-own on scam reports only; no direct insert/update/delete of evidence metadata by authenticated users — evidence metadata is created only by trusted server-side service-role workflows after validating and hashing the uploaded file; append-only audit log, read-own for authenticated, inserts only by trusted server-side service-role workflows; service-role-only writes to shared intelligence data
     - _Requirements: 15.1_
 
   - [ ] 2.4 Verify schema integrity constraints
@@ -83,6 +83,7 @@ Tasks are ordered so each step wires into the previous one: the database schema 
 
   - [ ] 5.3 Implement manual indicator entry and edit with provenance retention
     - Analyst can add indicators (`extraction_method='manual_entry'` + analyst id + timestamp) and edit proposed indicators; corrected `raw_value` stored while `original_extraction_value` preserved
+    - An edit that changes `normalized_value` must trigger re-evaluation of every existing relationship involving that indicator (design: "Relationship revalidation after indicator correction"); the re-evaluation itself is implemented in 7.2 and wired into this edit path then
     - _Requirements: 2.6, 2.8_
 
   - [ ] 5.4 Build indicator review UI
@@ -111,6 +112,7 @@ Tasks are ordered so each step wires into the previous one: the database schema 
 
   - [ ] 7.2 Implement indicator-ownership validation and retry matching
     - Before each INSERT, SELECT both indicators' `report_id` and validate membership; discard and log invalid pairs; wrap in-request after submission; `Retry Matching` action re-invoking `runMatching`
+    - Relationship revalidation: when an indicator's `normalized_value` changes (5.3 correction path), re-evaluate all existing relationships involving it; relationships that no longer satisfy their matching rule are moved to a review state / invalidated and never presented as valid exact-match intelligence; relationship rows are never deleted or rewritten and each state change is recorded in `analyst_audit_log`; re-running matching afterwards must not create duplicates (design: "Relationship revalidation after indicator correction")
     - _Requirements: 3.2, 14.1_
 
   - [ ]* 7.3 Write unit and property tests for matching
