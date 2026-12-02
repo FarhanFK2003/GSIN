@@ -8,12 +8,13 @@
 --
 -- Provides: roles anon / authenticated / service_role (BYPASSRLS), schema auth,
 -- auth.users, auth.uid(), auth.role() (claims read from request.jwt.claims, as in
--- Supabase), and Supabase's default table grants in schema public.
+-- Supabase), Supabase's default table grants in schema public, and a minimal storage
+-- schema (storage.buckets, storage.objects with RLS enabled and API-role grants).
 
 do $$
 begin
-  if exists (select 1 from pg_namespace where nspname = 'auth') then
-    raise exception 'schema "auth" already exists — this looks like a Supabase database; refusing to apply the shim';
+  if exists (select 1 from pg_namespace where nspname in ('auth', 'storage')) then
+    raise exception 'schema "auth" or "storage" already exists — this looks like a Supabase database; refusing to apply the shim';
   end if;
 end;
 $$;
@@ -72,3 +73,35 @@ grant execute on function auth.uid(), auth.role() to anon, authenticated, servic
 -- emulating this default proves those revokes are effective.
 alter default privileges in schema public
   grant all on tables to anon, authenticated, service_role;
+-- Likewise Supabase grants EXECUTE on new public functions to the API roles; the GSIN
+-- migrations revoke it for service-role-only functions, which the checks verify.
+alter default privileges in schema public
+  grant execute on functions to anon, authenticated, service_role;
+
+-- Minimal Supabase Storage tables (only the columns the GSIN migrations and checks use).
+-- As in Supabase: RLS enabled on storage.objects, API roles granted table privileges,
+-- no policies by default (so anon/authenticated are denied until a policy allows them).
+create schema storage;
+
+create table storage.buckets (
+  id                 text primary key,
+  name               text not null unique,
+  public             boolean not null default false,
+  file_size_limit    bigint,
+  allowed_mime_types text[],
+  created_at         timestamptz not null default now()
+);
+
+create table storage.objects (
+  id         uuid primary key default gen_random_uuid(),
+  bucket_id  text references storage.buckets (id),
+  name       text,
+  owner      uuid,
+  created_at timestamptz not null default now(),
+  unique (bucket_id, name)
+);
+
+alter table storage.objects enable row level security;
+
+grant usage on schema storage to anon, authenticated, service_role;
+grant all on storage.buckets, storage.objects to anon, authenticated, service_role;

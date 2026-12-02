@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Runs the GSIN database verification SQL with psql (no npm dependencies).
+// Runs the GSIN database verification with psql (no npm dependencies).
 //
 // Usage:
 //   GSIN_VERIFY_DB_URL=postgresql://postgres:postgres@127.0.0.1:54322/postgres \
@@ -10,8 +10,14 @@
 //       # DISPOSABLE plain-PostgreSQL database only: applies the Supabase shim and all
 //       # migrations first. Never use --bootstrap-plain-postgres against Supabase.
 //
+// 1. Runs every supabase/verify/*.sql script (except the shim and "_" includes); each runs
+//    in one transaction that is rolled back.
+// 2. Runs multi-session race checks that need real elapsed time and separate sessions
+//    (ten-file capacity, duplicate claim/finalize, finalize vs expiry, cleanup vs
+//    finalization). These commit temporary rows under fixed test ids and delete them.
+//
 // Set PSQL to the psql executable if it is not on PATH.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 import { devNull } from "node:os";
 import { join } from "node:path";
@@ -26,14 +32,13 @@ const psql = process.env.PSQL ?? "psql";
 const root = process.cwd();
 const migrationsDir = join(root, "supabase", "migrations");
 const verifyDir = join(root, "supabase", "verify");
+const SHIM = "plain_postgres_supabase_shim.sql";
 
 function runSqlFile(file) {
   console.log(`\n>>> ${file}`);
   // Query results go to the null device; NOTICE (PASS) and ERROR (FAIL) lines still print.
   const args = ["-X", "-q", "-v", "ON_ERROR_STOP=1", "-o", devNull, "-d", dbUrl, "-f", file];
-  const result = spawnSync(psql, args, {
-    stdio: "inherit",
-  });
+  const result = spawnSync(psql, args, { stdio: "inherit" });
   if (result.error) {
     console.error(result.error.message);
     process.exit(1);
@@ -41,11 +46,263 @@ function runSqlFile(file) {
   if (result.status !== 0) process.exit(result.status ?? 1);
 }
 
+function sql(text) {
+  return new Promise((resolve) => {
+    const child = spawn(psql, ["-X", "-q", "-v", "ON_ERROR_STOP=1", "-t", "-A", "-d", dbUrl, "-c", text]);
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d) => (stdout += d));
+    child.stderr.on("data", (d) => (stderr += d));
+    child.on("close", (code) => resolve({ code, stdout: stdout.trim(), stderr: stderr.trim() }));
+  });
+}
+
+async function sqlOk(text) {
+  const r = await sql(text);
+  if (r.code !== 0) throw new Error(`SQL failed: ${r.stderr}\n${text}`);
+  return r.stdout;
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function timed(promise) {
+  const start = Date.now();
+  const result = await promise;
+  return { ...result, ms: Date.now() - start };
+}
+
+// ---- Fixtures ---------------------------------------------------------------------
+const U = "99999999-9999-4999-8999-999999999999";
+const R = "c4000000-0000-4000-8000-0000000000c4";
+const HASH = "a".repeat(64);
+
+const cleanup = `
+  delete from public.evidence_upload_reservations where report_id = '${R}';
+  delete from storage.objects where name like '${R}/%';
+  delete from public.evidence_files where report_id = '${R}';
+  delete from public.scam_reports where id = '${R}';
+  delete from auth.users where id = '${U}';`;
+
+async function setup(existingEvidence = 0) {
+  await sqlOk(cleanup);
+  const evidence = Array.from(
+    { length: existingEvidence },
+    (_, i) =>
+      `insert into public.evidence_files (report_id, file_name, storage_path, mime_type, size_bytes, content_hash, extraction_path)
+       values ('${R}', 'e${i}.txt', '${R}/existing-${i}.txt', 'text/plain', 1, lpad(to_hex(${i + 1}), 64, '0'), 'direct_text');`,
+  ).join("\n");
+  await sqlOk(`
+    insert into auth.users (id, email) values ('${U}', 'race@example.test');
+    insert into public.scam_reports (id, analyst_id, title, description) values ('${R}', '${U}', 'Race', 'Race');
+    ${evidence}`);
+}
+
+const reserveSql = (name) =>
+  `select public.reserve_evidence_upload('${R}', '${U}', '${name}', 'text/plain', 1)`;
+
+async function reserve(name) {
+  return JSON.parse(await sqlOk(`${reserveSql(name)};`));
+}
+async function claim(id, leaseSeconds = 300) {
+  return JSON.parse(await sqlOk(`select public.claim_evidence_upload('${id}', '${U}', ${leaseSeconds});`));
+}
+const finalizeSql = (id, lease) =>
+  `select public.finalize_evidence_upload('${id}', '${lease}', '${HASH}', 1, 'text/plain')`;
+const statusOf = (id) => sqlOk(`select status from public.evidence_upload_reservations where id = '${id}';`);
+const evidenceCountFor = (path) => sqlOk(`select count(*) from public.evidence_files where storage_path = '${path}';`);
+
+// ---- Races ------------------------------------------------------------------------
+const races = {
+  async "two sessions reserve the last slot (9 accepted)"() {
+    await setup(9);
+    const a = sql(`begin; ${reserveSql("a.txt")}; select pg_sleep(1.5); commit;`);
+    await sleep(400);
+    const b = await timed(sql(`${reserveSql("b.txt")};`));
+    const ra = await a;
+    const active = await sqlOk(`select count(*) from public.evidence_upload_reservations where report_id = '${R}' and status = 'pending';`);
+    return [
+      ["first session reserved", ra.code === 0],
+      ["second session rejected by capacity", b.code !== 0 && /evidence_upload_capacity/.test(b.stderr)],
+      ["second session waited for the report lock", b.ms >= 700],
+      ["exactly one active reservation", active === "1"],
+    ];
+  },
+
+  async "two sessions claim the same upload"() {
+    await setup();
+    const { reservation_id: id } = await reserve("a.txt");
+    const a = sql(`begin; select public.claim_evidence_upload('${id}', '${U}'); select pg_sleep(1.5); commit;`);
+    await sleep(400);
+    const b = await timed(sql(`select public.claim_evidence_upload('${id}', '${U}') ->> 'outcome';`));
+    await a;
+    return [
+      ["second claim waited on the row lock", b.ms >= 700],
+      ["second claim reports in_progress (single lease holder)", b.stdout === "in_progress"],
+      ["reservation is processing", (await statusOf(id)) === "processing"],
+    ];
+  },
+
+  async "two sessions finalize the same upload"() {
+    await setup();
+    const { reservation_id: id, upload_path: path } = await reserve("a.txt");
+    const { lease_id: lease } = await claim(id);
+    const a = sql(`begin; ${finalizeSql(id, lease)}; select pg_sleep(1.5); commit;`);
+    await sleep(400);
+    const b = await timed(sql(`${finalizeSql(id, lease)};`));
+    const ra = await a;
+    return [
+      ["first finalize committed", ra.code === 0],
+      ["second finalize refused after waiting", b.code !== 0 && /evidence_upload_not_processing/.test(b.stderr) && b.ms >= 700],
+      ["exactly one evidence row", (await evidenceCountFor(path)) === "1"],
+      ["reservation finalized", (await statusOf(id)) === "finalized"],
+    ];
+  },
+
+  async "finalize holds the row while its lease lapses; expiry skips it"() {
+    await setup();
+    const { reservation_id: id, upload_path: path } = await reserve("a.txt");
+    const { lease_id: lease } = await claim(id, 2);
+    const a = sql(`begin; ${finalizeSql(id, lease)}; select pg_sleep(3); commit;`);
+    await sleep(2500); // lease has now lapsed by wall clock, but finalize already holds the row
+    const b = await timed(sql(`select public.expire_evidence_uploads();`));
+    const ra = await a;
+    return [
+      ["expiry did not block (SKIP LOCKED)", b.ms < 500],
+      ["expiry skipped the locked row", b.stdout === "0"],
+      ["finalize committed", ra.code === 0],
+      ["reservation finalized, one evidence row", (await statusOf(id)) === "finalized" && (await evidenceCountFor(path)) === "1"],
+    ];
+  },
+
+  async "expiry wins after the lease lapses; finalize is then refused"() {
+    await setup();
+    const { reservation_id: id, upload_path: path } = await reserve("a.txt");
+    const { lease_id: lease } = await claim(id, 1);
+    await sleep(1500);
+    const expired = await sqlOk(`select public.expire_evidence_uploads();`);
+    const fin = await sql(`${finalizeSql(id, lease)};`);
+    const again = JSON.parse(await sqlOk(`select public.claim_evidence_upload('${id}', '${U}');`));
+    return [
+      ["lapsed lease expired", expired === "1" && (await statusOf(id)) === "expired"],
+      ["late finalize refused", fin.code !== 0 && /evidence_upload_not_processing/.test(fin.stderr)],
+      ["expired reservation cannot be re-claimed", again.outcome === "expired"],
+      ["no evidence row", (await evidenceCountFor(path)) === "0"],
+    ];
+  },
+
+  async "two overlapping cron runs expire each lapsed lease exactly once"() {
+    await setup();
+    const ids = [];
+    for (const name of ["a.txt", "b.txt", "c.txt"]) {
+      const { reservation_id: id } = await reserve(name);
+      await claim(id, 1);
+      ids.push(id);
+    }
+    await sleep(1500);
+    const a = sql(`begin; select public.expire_evidence_uploads(); select pg_sleep(1.5); commit;`);
+    await sleep(400);
+    const b = await timed(sql(`select public.expire_evidence_uploads();`));
+    const ra = await a;
+    const reasons = await sqlOk(
+      `select string_agg(status || ':' || failure_reason, ',' order by id) from public.evidence_upload_reservations where report_id = '${R}';`,
+    );
+    return [
+      ["first run expired all three", ra.code === 0 && ra.stdout.split("\n")[0] === "3"],
+      ["overlapping run skipped locked rows without blocking", b.stdout === "0" && b.ms < 500],
+      ["each row expired once with lease_expired", reasons === "expired:lease_expired,expired:lease_expired,expired:lease_expired"],
+    ];
+  },
+
+  async "quarantine cleanup never lists an upload that is being finalized"() {
+    await setup();
+    const { reservation_id: id, upload_path: path } = await reserve("a.txt");
+    const { lease_id: lease } = await claim(id);
+    await sqlOk(`insert into storage.objects (bucket_id, name, created_at) values ('evidence-uploads', '${path}', now() - interval '10 minutes');`);
+    const listed = `select count(*) from public.list_quarantine_garbage() n where n = '${path}';`;
+    const whileProcessing = await sqlOk(listed);
+    await sqlOk(`${finalizeSql(id, lease)};`);
+    const afterFinalize = await sqlOk(listed);
+    return [
+      ["not listed while the lease is held", whileProcessing === "0"],
+      ["listed as a leftover once finalized (evidence lives in the other bucket)", afterFinalize === "1"],
+    ];
+  },
+
+  async "orphan cleanup stays conservative for a lapsed but not yet expired lease"() {
+    await setup();
+    const { reservation_id: id, upload_path: path } = await reserve("a.txt");
+    const { lease_id: lease } = await claim(id, 1);
+    await sqlOk(`insert into storage.objects (bucket_id, name, created_at) values ('evidence', '${path}', now() - interval '2 hours');`);
+    await sleep(1500);
+    const listed = `select count(*) from public.list_evidence_orphans() n where n = '${path}';`;
+    const beforeExpiry = await sqlOk(listed);
+    await sqlOk(`select public.expire_evidence_uploads();`);
+    const afterExpiry = await sqlOk(listed);
+    const lateFinalize = await sql(`${finalizeSql(id, lease)};`);
+    return [
+      ["not listed while the reservation is still processing", beforeExpiry === "0"],
+      ["listed once expired (it can never be finalized)", afterExpiry === "1"],
+      ["late finalize refused", lateFinalize.code !== 0 && /evidence_upload_not_processing/.test(lateFinalize.stderr)],
+    ];
+  },
+
+  async "cleanup listing during and after finalization never lists the evidence"() {
+    await setup();
+    const { reservation_id: id, upload_path: path } = await reserve("a.txt");
+    const { lease_id: lease } = await claim(id);
+    // The verified copy already sits in the evidence bucket (old enough to pass the age filter).
+    await sqlOk(`insert into storage.objects (bucket_id, name, created_at) values ('evidence', '${path}', now() - interval '2 hours');`);
+    const listed = `select count(*) from public.list_evidence_orphans() n where n = '${path}';`;
+    const a = sql(`begin; ${finalizeSql(id, lease)}; select pg_sleep(1.5); commit;`);
+    await sleep(400);
+    const during = await sql(listed); // finalize uncommitted: reservation still processing
+    await a;
+    const after = await sqlOk(listed); // committed: evidence_files row references the object
+    return [
+      ["not listed while finalization is in flight", during.stdout === "0"],
+      ["not listed after finalization", after === "0"],
+      ["reservation finalized", (await statusOf(id)) === "finalized"],
+    ];
+  },
+};
+
+async function runRaces() {
+  let failed = 0;
+  for (const [name, race] of Object.entries(races)) {
+    console.log(`\n>>> race: ${name}`);
+    try {
+      for (const [label, ok] of await race()) {
+        console.log(`${ok ? "PASS" : "FAIL"} ${label}`);
+        if (!ok) failed++;
+      }
+    } catch (error) {
+      console.log(`FAIL ${error instanceof Error ? error.message : String(error)}`);
+      failed++;
+    } finally {
+      await sql(cleanup);
+    }
+  }
+  if (failed) {
+    console.error(`\n${failed} RACE CHECK(S) FAILED`);
+    process.exitCode = 1;
+  } else {
+    console.log("\nALL RACE CHECKS PASSED");
+  }
+}
+
 if (process.argv.includes("--bootstrap-plain-postgres")) {
-  runSqlFile(join(verifyDir, "plain_postgres_supabase_shim.sql"));
+  runSqlFile(join(verifyDir, SHIM));
   for (const name of readdirSync(migrationsDir).filter((f) => f.endsWith(".sql")).sort()) {
     runSqlFile(join(migrationsDir, name));
   }
 }
 
-runSqlFile(join(verifyDir, "schema_integrity_and_rls.sql"));
+// --races-only skips the single-session SQL scripts (e.g. to re-run only the races).
+if (!process.argv.includes("--races-only")) {
+  for (const name of readdirSync(verifyDir)
+    .filter((f) => f.endsWith(".sql") && f !== SHIM && !f.startsWith("_"))
+    .sort()) {
+    runSqlFile(join(verifyDir, name));
+  }
+}
+
+await runRaces();

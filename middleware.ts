@@ -14,7 +14,16 @@ function redirectToSignIn(request: NextRequest): NextResponse {
   return NextResponse.redirect(new URL(signInPathFor(`${pathname}${search}`), request.url));
 }
 
+/** System endpoints that authenticate themselves (CRON_SECRET), not with a user session. */
+function isSystemJobPath(pathname: string): boolean {
+  return pathname.startsWith("/api/cron/");
+}
+
 export async function middleware(request: NextRequest) {
+  if (isSystemJobPath(request.nextUrl.pathname)) {
+    return NextResponse.next({ request });
+  }
+
   const isAuthRoute = isAuthPath(request.nextUrl.pathname);
   const env = readSupabasePublicEnv();
 

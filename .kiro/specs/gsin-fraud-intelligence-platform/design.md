@@ -17,7 +17,7 @@ Secondary capabilities (Investigation Report generation, dashboard analytics, bu
 
 The design is sized for a single developer in a hackathon timeframe:
 
-- **No microservices, no background job queues, no additional infrastructure.** Everything runs inside the Next.js app deployed to Vercel, plus Supabase and the AI API. Post-submission processing (extraction, normalization, matching) is in-request async awaited inside the Server Action; retries are user-triggered actions (Retry Extraction, Retry Matching).
+- **No microservices, no background job queues, no additional infrastructure.** Everything runs inside the Next.js app deployed to Vercel, plus Supabase and the AI API. Post-submission processing (extraction, normalization, matching) is in-request async awaited inside the Server Action; retries are user-triggered actions (Retry Extraction, Retry Matching). The single exception is a lightweight, idempotent **Vercel Cron** cleanup endpoint for abandoned evidence uploads (see "Evidence Upload Lifecycle"); it is a scheduled HTTP call into the same app, not a queue or worker.
 - **MVP-critical features** (must be complete and demonstrable end-to-end): report submission, evidence upload with per-type text extraction, AI indicator extraction, indicator normalization, exact_match and similarity_lead discovery, interactive Investigation Graph, evidence inspection, seed script with three synthetic reports.
 - **Secondary features** (isolated, schedulable, and their loss must not break the core chain): Investigation Report generation (citations, disclaimer, download), dashboard analytics, bulk operations, non-essential integrations.
 - Extraction and matching failures degrade gracefully: the core chain proceeds with manual indicator entry when AI extraction is unavailable.
@@ -182,6 +182,8 @@ export function createSupabaseAdminClient() {
 
 `SUPABASE_SERVICE_ROLE_KEY` is never prefixed `NEXT_PUBLIC_` and must never be imported into any file that is also imported by a Client Component. The admin client bypasses RLS; every use must be preceded by an explicit authorization check (see the guard pattern above).
 
+**Authenticated system jobs.** Two non-Analyst callers may use the service-role client, each behind its own explicit authorization: the seed script (trusted CLI, Task 11) and the evidence-upload cleanup cron endpoint (`/api/cron/evidence-cleanup`). The cron endpoint authenticates the caller by comparing `Authorization: Bearer <CRON_SECRET>` in constant time, fails closed (no work, HTTP 500) when `CRON_SECRET` is unset, and only then creates the admin client (`lib/supabase/systemAdmin.ts`). It never returns storage paths or tokens.
+
 ---
 
 ## Architecture
@@ -222,10 +224,16 @@ sequenceDiagram
     participant AI as Extraction Service
     participant ME as Matching Engine
 
-    A->>SA: submitReport(form data + files)
-    SA->>DB: INSERT scam_reports
-    SA->>S3: upload evidence files
-    SA->>DB: INSERT evidence_files (storage paths)
+    A->>SA: createReport(form fields + file manifests: name, type, size)
+    SA->>DB: INSERT scam_reports (RLS client)
+    SA->>DB: reserve_evidence_upload() per file (service role)
+    SA->>S3: createSignedUploadUrl (evidence-uploads quarantine)
+    SA-->>A: { reportId, uploads: [uploadId, path, token] }
+    A->>S3: uploadToSignedUrl (bytes go browser → Storage directly)
+    A->>SA: finalizeEvidenceUpload(uploadId) per file
+    SA->>S3: download quarantined bytes; validate; SHA-256
+    SA->>S3: upload verified bytes to evidence bucket
+    SA->>DB: finalize_evidence_upload() → INSERT evidence_files
     SA->>AI: extractIndicators(report text, evidence content)
     AI-->>SA: IndicatorExtractionResult[]
     SA->>DB: INSERT indicators (with provenance)
@@ -286,7 +294,9 @@ interface SubmitReportInput {
   description: string;     // required
   manualUrls?: string[];
   manualPhones?: string[];
-  evidenceFiles?: File[];
+  // File bytes never pass through the Server Action (Vercel request-body limits);
+  // only claims are sent, and they are re-verified against the uploaded bytes.
+  evidenceManifests?: { name: string; type: string; size: number }[];
 }
 
 interface SubmitReportOutput {
@@ -344,19 +354,53 @@ Per-type processing before indicator extraction:
 | `application/pdf` | Server-side PDF text extraction via `unpdf` (`extractText`), which reads the PDF text layer |
 | `image/png`, `image/jpeg`, `image/gif` | Routed to the AI provider's multimodal **vision capability** (VLM): image is base64-encoded and sent as an image part; the model returns transcribed/derived text, which then goes through the same indicator-extraction prompt |
 
-**File validation (before storage):**
+**File validation (before acceptance as evidence, Requirement 15.4):**
 
 1. Magic-byte/MIME allowlist: the file's leading bytes are sniffed (PNG/JPEG/GIF signatures, `%PDF-` prefix, plain-text heuristic) and must match the declared MIME type; the allowlist is `image/png`, `image/jpeg`, `image/gif`, `application/pdf`, `text/plain`, `text/csv`.
 2. Size limit: 10 MB per file, 10 files per report.
-3. On validation failure: the file is rejected with a descriptive error; already-uploaded files in the same batch are retained.
+3. On validation failure: the file is rejected with a descriptive error and its quarantined bytes are deleted; other files in the same batch are unaffected.
+
+Validation runs on the server against the **actual uploaded bytes** (downloaded from quarantine), never against browser claims. The browser also runs the same checks first, for fast feedback only.
+
+### Evidence Upload Lifecycle (direct-to-Storage, Vercel-compatible)
+
+Evidence bytes never pass through a Vercel Function request body. Two private buckets separate **uploaded bytes** from **accepted evidence**:
+
+| Bucket | Holds | Analyst (user-key) access | Written by | Read by |
+|---|---|---|---|---|
+| `evidence-uploads` (quarantine) | Unverified bytes, one object per reservation | None (restrictive policy) | Browser, only via a signed upload token for one server-chosen path | Service role (finalization, cleanup) |
+| `evidence` | Verified evidence only | None (restrictive policy) | Service role during finalization | 60-second signed download URLs, issued only for paths referenced by an `evidence_files` row the requesting Analyst can read |
+
+An object in `evidence` without an `evidence_files` row is **never** treated as evidence: download URLs are issued only from metadata rows, and such objects are cleanup candidates.
+
+**Reservations (`evidence_upload_reservations`).** One row per authorized upload: report, Analyst (from `getUser()`), server-generated `upload_path` (`<reportId>/<uuid>.<ext>`, identical key in both buckets), sanitized original filename, declared MIME type, claimed size, status, lease, `expires_at` (15 minutes). RLS enabled; no user-key grants; the service role may only `SELECT` — every write goes through `SECURITY DEFINER`, `search_path=''` functions executable only by `service_role`:
+
+| Function | Transition | Conditions |
+|---|---|---|
+| `reserve_evidence_upload` | → `pending` | Caller owns the report; capacity trigger: locks the report `FOR NO KEY UPDATE`, rejects when accepted evidence + unexpired `pending` + `processing` with a live lease ≥ 10 |
+| `cancel_evidence_upload` | `pending` → `rejected` | Caller owns the reservation (browser upload failed or token could not be issued) |
+| `claim_evidence_upload` | `pending` → `processing` | Caller owns it and `now() < expires_at`; issues a fresh `lease_id` (fencing token) and `processing_until = now() + 5 min`. Re-calls report `finalized` (idempotent), `in_progress`, `rejected` or `expired` |
+| `release_evidence_upload` | `processing` → `pending` | Matching lease, not yet expired (object not uploaded yet — browser may retry) |
+| `finalize_evidence_upload` | `processing` → `finalized` | Matching, unexpired lease; MIME/size equal the claims; inserts `evidence_files` in the **same transaction** (the unchanged ten-file trigger is the final authority) |
+| `reject_evidence_upload` | `processing` → `rejected` | Matching lease. Returns the resulting status so callers delete objects only when it is not `finalized` |
+| `expire_evidence_uploads` | `pending`/`processing` → `expired` | `expires_at` or `processing_until` passed; `FOR UPDATE SKIP LOCKED` |
+
+`finalized`, `rejected` and `expired` are terminal: a `BEFORE UPDATE` trigger permits only the transitions above and makes identity columns immutable, so an expired or rejected reservation can never be claimed or finalized again. Lock order — finalize: reservation row → report row (ten-file trigger); reserve: report row → new reservation row; expire: reservation rows with `SKIP LOCKED` — has no cycle. Duplicate evidence rows are impossible (`evidence_files.storage_path` UNIQUE, `evidence_file_id` UNIQUE, status check under row lock).
+
+**Finalization (Server Action, `maxDuration = 60`, lease 5 minutes so a Vercel Function can never outlive its lease):** `getUser()` → claim → inspect the quarantined object (`info()`; missing → release) → download bytes → size must equal the claim and be ≤ 10 MB → `validateEvidenceFile` (magic bytes; detected type must equal the declared type) → SHA-256 → upload the verified bytes to `evidence` at the same key with the **detected** content type (`upsert: false`) → `finalize_evidence_upload` → delete the quarantine object → text extraction (unchanged pipeline). On any failure after the claim: `reject_evidence_upload`, then delete the quarantine object and the `evidence` key **only if the returned status is not `finalized`** (a lost response from a committed finalize can therefore never delete accepted evidence). A crashed worker leaves `processing`; once the lease lapses the reservation becomes `expired` and cleanup removes its objects.
+
+**Signed upload tokens** are bearer credentials for one path in `evidence-uploads`, created with `upsert: false`, returned only to the authenticated report owner, never stored or logged. Supabase fixes their lifetime (≈ 2 hours, not configurable from the SDK); the 15-minute reservation is what bounds finalization, so a late upload with an old token can create a quarantine object but never evidence.
+
+**Cleanup (Vercel Cron, `GET /api/cron/evidence-cleanup`, `0 2 * * *` on the Hobby plan; `*/15 * * * *` on Pro).** Authenticated by `CRON_SECRET` (constant-time comparison; fails closed when unset). Within a ~45-second budget it: (1) expires overdue reservations and lapsed leases in batches; (2) deletes quarantine objects older than 2 minutes with **no active reservation** — this catches expired uploads, rejected uploads, finalization leftovers and late uploads made with still-valid tokens; (3) deletes `evidence` objects older than 1 hour with **no `evidence_files` row and no non-terminal reservation** (failed moves/inserts, crashed workers). Finalized evidence is never a candidate. Candidates are listed by service-role-only SQL functions over `storage.objects` (read-only) in keyset pages of 100. Each bucket sweep resumes from a cursor persisted in `evidence_cleanup_progress` (service-role-only functions `get_cleanup_cursor` / `set_cleanup_cursor`) and wraps around, so every object is visited within a bounded number of runs even when a run exhausts its budget; a failed delete batch is logged, the cursor moves past it, and it is retried on the next pass. Objects are deleted through the Storage API, and only objects actually deleted are counted. (4) It recovers text extraction for accepted TXT/CSV/PDF evidence still `pending` after 10 minutes (e.g. a worker that died after the finalize commit): it re-reads the verified copy from `evidence`, checks its SHA-256 against `content_hash` (mismatch or missing object → `failed` with a reason), and records the result with a conditional update `WHERE extraction_status = 'pending'`, so repeated or concurrent recovery is idempotent. The report owner can trigger the same recovery from the report page. Every step is idempotent. The same expiry also runs lazily at authorization and finalization, so capacity is freed even between cron runs. The response contains counts only.
 
 **Ten-file limit — concurrency-safe enforcement (Task 4).** An application-only "count then insert" check races: two concurrent submissions for the same report can both read 9 and both insert. The limit is therefore enforced inside the database transaction that creates the `evidence_files` row, serialized per report:
 
 - A `BEFORE INSERT` trigger on `evidence_files` (in a Task 4 migration, `gsin_private` schema, `SECURITY INVOKER`, `search_path = ''`) first takes a row lock on the parent report — `SELECT 1 FROM public.scam_reports WHERE id = NEW.report_id FOR NO KEY UPDATE` — then counts that report's `evidence_files` rows and raises `check_violation` when the count is already 10. `FOR NO KEY UPDATE` serializes concurrent evidence inserts for the *same* report only, without blocking foreign-key `KEY SHARE` locks or other reports. Under READ COMMITTED the count statement runs after the lock is granted, so it sees every row committed by the previous lock holder.
 - Because the rule lives in a trigger, it applies to every writer (Server Action, retry, seed script) and cannot be bypassed by a code path that forgets the check. The Server Action still pre-checks the count for a friendly error message, but the trigger is the authority.
-- Ordering with Storage: upload the object under its UUID path first, then insert the metadata row; if the insert is rejected (limit reached or any constraint), the Server Action deletes the just-uploaded object. Orphaned objects are thus possible only if that cleanup itself fails; a metadata row never points at a missing object.
+- Ordering with Storage: the verified object is written to the `evidence` bucket first, then the metadata row is inserted by `finalize_evidence_upload`; if the insert is rejected (limit reached or any constraint), the reservation is rejected and the object is deleted. A metadata row never points at a missing object; an unreferenced object is never evidence and is removed by cleanup.
+- Reservations add an earlier, advisory capacity check (accepted + active reservations ≤ 10) so Analysts are told before uploading; the `evidence_files` trigger above remains unchanged and is the final authority.
 
-**Content hashing (corroboration independence):** every stored evidence file gets a SHA-256 `content_hash` computed at upload. Two files with identical content hashes are the **same source** for independence purposes, regardless of filename, report, or Analyst (see Corroboration and Independence below).
+**Content hashing (corroboration independence):** every accepted evidence file gets a SHA-256 `content_hash` computed by the server from the actual uploaded bytes during finalization. Two files with identical content hashes are the **same source** for independence purposes, regardless of filename, report, or Analyst (see Corroboration and Independence below).
 
 **Extraction failure handling:** if a file's text extraction fails (corrupt PDF, unsupported encoding, provider error), the evidence file record is still retained with `extraction_status = 'failed'` and a recorded `extraction_error`; indicator extraction is skipped for that file and the report submission continues for other evidence. The Analyst sees a per-file error in the review UI and can retry. A report whose entire extraction fails keeps all report/evidence data (Requirement 2.5) with `extraction_status = 'failed'` at report level.
 
@@ -850,7 +894,9 @@ CREATE POLICY "read_investigation_reports" ON investigation_reports FOR SELECT
   USING (auth.role() = 'authenticated');
 ```
 
-**Evidence storage access (Requirement 15.1/15.4).** The evidence bucket is **private** (no public bucket, no unrestricted access). Analysts never read bucket objects directly; the Server Action issues **signed URLs** (short-lived, e.g., 60-second `createSignedUrl`) scoped to the requested storage path, only after `getUser()` auth and confirming the requester is an authenticated Analyst. Report owners additionally may download their own uploaded evidence via the same signed-URL route.
+**Evidence storage access (Requirement 15.1/15.4).** Both buckets (`evidence-uploads` quarantine and `evidence`) are **private**. No permissive `storage.objects` policy grants `anon`/`authenticated` anything on them, and a RESTRICTIVE policy keeps both closed to user keys even if a broad permissive policy is added later. Analysts never read bucket objects directly; the Server Action issues **signed URLs** (60-second `createSignedUrl`) only for the `storage_path` of an `evidence_files` row the Analyst can read through RLS, after `getUser()`. Quarantine objects are never signed for download. Browsers write only via signed upload tokens (see "Evidence Upload Lifecycle").
+
+**`evidence_upload_reservations` access.** RLS enabled; no grants to `anon`/`authenticated`; `service_role` has `SELECT` only; all state changes go through the `SECURITY DEFINER` functions listed in "Evidence Upload Lifecycle", whose `EXECUTE` privilege is revoked from `public`, `anon` and `authenticated` and granted to `service_role`.
 
 **Service-role authorization guard.** Any Server Action / Route Handler that uses the admin client must, in order: (1) create SSR client, (2) `getUser()` → confirm authenticated Analyst, (3) authorize the specific operation (e.g., "matching engine may write relationships; it may only write rows referencing validated indicator/report pairs"), (4) then use the admin client. This guard lives in a shared helper (`lib/supabase/requireAnalyst.ts`) so no call site can skip it.
 
@@ -1108,7 +1154,7 @@ The seed script uses the Supabase service-role client and is run via `npx tsx sc
 1. Create a service-role Supabase client using `SUPABASE_SERVICE_ROLE_KEY`.
 2. Upsert two seed Analyst accounts (email/password) via `supabase.auth.admin.createUser`.
 3. Insert Reports A, B, C (Analyst 1 authors A and B; Analyst 2 authors C — enabling independence checks).
-4. Upload evidence text files to Supabase Storage under `evidence/<reportId>/<filename>`.
+4. Upload evidence text files to the private `evidence` bucket under `<reportId>/<uuid>.<ext>` (never the original filename in the path) and insert their `evidence_files` rows promptly (cleanup treats unreferenced `evidence` objects older than 1 hour as orphans).
 5. Insert `evidence_files` records.
 6. Insert `indicators` with all provenance fields; mark `extraction_method = 'seed_script'`.
 7. Run `matchingEngine.runMatching` for each report to generate relationships, or insert relationships directly with `extraction_method = 'seed_script'`.
@@ -1135,7 +1181,10 @@ SUMMARY_MODEL=
 AI_API_KEY=                       # server-only
 AI_API_BASE_URL=
 NEXT_PUBLIC_APP_URL=
+CRON_SECRET=                      # server-only; authenticates the Vercel Cron cleanup endpoint
 ```
+
+**Vercel deployment.** `vercel.json` schedules `GET /api/cron/evidence-cleanup` (`0 2 * * *`, the Hobby-plan maximum of once a day; use `*/15 * * * *` on Pro). Vercel sends `Authorization: Bearer $CRON_SECRET` automatically when `CRON_SECRET` is set in the project. The middleware exempts `/api/cron/*` from the session redirect; the route authenticates itself. Upload finalization runs in Server Actions with `maxDuration = 60`.
 
 > `EXTRACTION_MODEL` and `SUMMARY_MODEL` have no hard-coded fallback in source code. If unset, the application fails with a startup-time configuration error rather than silently using a stale model version.
 
@@ -1145,7 +1194,7 @@ Vercel enforces HTTPS on all deployments. Local development uses `next dev` over
 
 ### Evidence File Upload Constraints (Requirement 15.4)
 
-Validated in the Server Action before passing to Supabase Storage:
+Enforced before a file is accepted as evidence: by the quarantine bucket itself at upload time (size limit and allowed content types), by the authorization Server Action on the browser's claims, and authoritatively by finalization on the actual uploaded bytes:
 
 | Constraint | Rule |
 |---|---|
@@ -1153,7 +1202,7 @@ Validated in the Server Action before passing to Supabase Storage:
 | Maximum file size | 10 MB per file |
 | Maximum files per report | 10 files |
 
-If a file fails validation, the upload is rejected with a descriptive error; already-uploaded files in the same batch are retained.
+If a file fails validation, it is rejected with a descriptive error and its quarantined bytes are deleted; files accepted earlier in the same batch are retained.
 
 ### SQL Injection
 
@@ -1169,6 +1218,8 @@ Report title and description fields are sanitized server-side (strip null bytes,
 2. **VLM extraction quality varies.** Image evidence is transcribed by a vision-language model; transcription of screenshots with small text, non-Latin scripts, or stylized UI may be incomplete or hallucinated. Low-confidence indicators are flagged and never treated as corroborated, but Analyst review is the real quality gate.
 3. **PDF extraction limited to the text layer.** `unpdf` reads embedded text only; scanned/image-only PDFs yield no text (recorded as `extraction_failed`). No OCR fallback exists in the MVP.
 4. **MVP transactional scope.** Supabase JS does not expose arbitrary multi-statement transactions; "transactional validation" for relationship creation means validate-then-insert sequences per pair plus DB constraints (unique index, CHECKs). A concurrent double-insert between validation and insert is still caught by the unique index, but the application-level cross-row checks (indicator belongs to report) run before the insert, not atomically with it. A Postgres function via RPC can close this gap if needed post-MVP.
-5. **In-request processing time.** Extraction (LLM calls, possibly per-image) plus matching run inside the submission request; Vercel serverless function timeouts (10s default on hobby, 60s+ configurable) bound how much evidence can be processed per submission. Batches near the 10-file limit with many images may need Analyst retry of extraction for remaining files.
+5. **In-request processing time.** Evidence is finalized (download ≤ 10 MB, validate, hash, text extraction) in one Server Action call per file with `maxDuration = 60`, rather than in one request for the whole batch; indicator extraction and matching still run in-request. Vercel function timeouts bound per-file processing; images with slow AI transcription may need Analyst retry.
 6. **Phone validation is syntactic.** `libphonenumber-js` `isValid()` confirms format plausibility only — not that a number is real, assigned, or reachable.
 7. **Auth session refresh depends on middleware.** Route protection is enforced by `middleware.ts` plus per-action `getUser()` checks; a route accidentally omitted from the middleware matcher is still protected by the Server Action guard, but Server Components rendering protected data should call `getUser()` themselves.
+8. **Signed upload tokens cannot be revoked or shortened.** Supabase issues them with a fixed lifetime (≈ 2 hours). The 15-minute reservation bounds finalization, but a report owner can upload again with an old token after the quarantine object was deleted; such objects are never evidence and are removed by the next cleanup run (daily on the Vercel Hobby plan).
+9. **Cleanup relies on Vercel Cron and reads `storage.objects` via SQL** (read-only) to join against reservations and metadata; deletions always go through the Storage API.

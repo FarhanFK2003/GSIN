@@ -53,7 +53,8 @@ Tasks are ordered so each step wires into the previous one: the database schema 
     - _Requirements: 1.1, 1.3, 1.4, 1.5_
 
   - [ ] 4.2 Implement file validation and storage service
-    - Create `lib/storage/storageService.ts`: magic-byte/MIME allowlist (PNG/JPEG/GIF/PDF/TXT/CSV), 10 MB and 10-file limits, SHA-256 `content_hash` at upload, generate a UUID per file for the storage object name (`evidence/<reportId>/<uuid>.<ext>`), preserve the original uploaded filename as `original_filename` on the `evidence_files` row (never use the original filename in the storage path), private bucket upload, per-file error retention on partial failure
+    - Create `lib/storage/storageService.ts`: magic-byte/MIME allowlist (PNG/JPEG/GIF/PDF/TXT/CSV), 10 MB and 10-file limits, SHA-256 `content_hash` computed server-side from the actual uploaded bytes, generate a UUID per file for the storage object name (`<reportId>/<uuid>.<ext>` in the private buckets), preserve the original uploaded filename as metadata on the `evidence_files` row (stored in `file_name`; never use the original filename in the storage path), per-file error retention on partial failure
+    - Direct-to-Storage upload lifecycle (design: "Evidence Upload Lifecycle"): authorize → `evidence_upload_reservations` row + signed upload URL for the private `evidence-uploads` quarantine bucket → browser uploads directly → server finalization re-validates the actual bytes, copies them into the private `evidence` bucket and inserts metadata through service-role-only database functions; idempotent finalization; failed/expired uploads deleted; authenticated Vercel Cron cleanup (`/api/cron/evidence-cleanup`); no evidence bytes pass through a Vercel request body
     - _Requirements: 1.2, 15.4_
 
   - [ ] 4.3 Implement evidence text extraction pipeline
@@ -61,7 +62,8 @@ Tasks are ordered so each step wires into the previous one: the database schema 
     - _Requirements: 1.1, 1.2_
 
   - [ ] 4.4 Build report submission UI
-    - Create `/reports/new` form: title, description, manual URLs/phones, file picker; display per-file errors and submission validation errors; success redirects to report detail
+    - Create `/reports/new` form: title, description, manual URLs/phones, file picker; create the report, then upload and finalize each file directly to Storage with per-file progress; display per-file errors and submission validation errors; success redirects to report detail
+    - Owner-only "Add evidence" on `/reports/[id]` (same direct-upload flow, ten-file limit), so partially failed uploads can be completed
     - _Requirements: 1.1, 1.5_
 
   - [ ] 4.5 Implement evidence inspection with signed URLs

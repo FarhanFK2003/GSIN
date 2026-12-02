@@ -123,3 +123,19 @@ describe("middleware — Supabase not configured", () => {
     expect(response.headers.get("location")).toBeNull();
   });
 });
+
+describe("middleware — system job endpoints", () => {
+  it("passes /api/cron/* through without a session check or redirect (route authenticates itself)", async () => {
+    const response = await middleware(request("/api/cron/evidence-cleanup"));
+    expect(response.headers.get("location")).toBeNull();
+    expect(response.headers.get("x-middleware-next")).toBe("1");
+    expect(createServerClient).not.toHaveBeenCalled();
+    expect(getUser).not.toHaveBeenCalled();
+  });
+
+  it("still protects other /api paths", async () => {
+    getUser.mockResolvedValue({ data: { user: null }, error: null });
+    const response = await middleware(request("/api/cronjob"));
+    expect(response.status).toBe(307);
+  });
+});

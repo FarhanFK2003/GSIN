@@ -205,4 +205,4 @@ The implementation stack is Next.js with TypeScript, Tailwind CSS, Supabase (Pos
 1. THE GSIN Platform SHALL enforce row-level access control so that authenticated Analysts can read and create intelligence data, and only the platform's service layer can modify shared reference data.
 2. THE GSIN Platform SHALL store all credentials and API keys for the AI API and Supabase in environment variables, and SHALL NOT embed secrets in source code.
 3. THE GSIN Platform SHALL serve all traffic over HTTPS.
-4. THE GSIN Platform SHALL validate and constrain uploaded evidence files by allowed type and maximum size before storage.
+4. THE GSIN Platform SHALL validate and constrain uploaded evidence files by allowed type and maximum size before they are accepted and stored as evidence. Uploaded bytes awaiting validation SHALL be held only in a private quarantine store that is not accessible to Analysts, SHALL NOT be treated as evidence, and SHALL be deleted if they fail validation or are never finalized.
