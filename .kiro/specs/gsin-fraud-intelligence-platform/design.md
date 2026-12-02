@@ -1158,6 +1158,13 @@ Verify the unbreakable chain against the seeded synthetic data:
 6. Click a similarity_lead edge → assert label reads "Potential Lead", not "Confirmed".
 7. Click an evidence link → assert evidence viewer opens.
 
+### MVP Core Checkpoint (Task 12) — what is verified where
+
+- **Automated, in-process (`lib/checkpoint/mvpCore.test.ts`).** The seven steps above on the seeded data in one session, without a browser: `runSeed` (real orchestration, normalizer, matching engine, match rules) against the in-memory Supabase stand-in → signed in as a seed Analyst → `loadGraphData` → headless Cytoscape (3 report nodes, 6 solid exact_match edges, 1 dashed similarity_lead edge) → select the A↔C phone edge and keep the selection across a re-layout → detail panel (shared value, both source reports, two evidence files, corroborated) → the lead's panel reads "Potential Lead — not a confirmed match." → the real `getEvidenceSignedUrl` Server Action issues a 60-second signed URL for exactly that seed object; signed-out and unknown-file requests are refused.
+- **Automated, PostgreSQL 17.6 + Supabase stand-in (`npm run test:db`).** The same rules on the real schema: the backend chain (`task9_backend_chain.sql`), the graph's RLS reads (`task10_graph_reads.sql`) and the seed replayed twice (`task11_seed.sql`).
+- **Production server without Supabase configuration.** `next start`: protected pages and the retry API redirect to sign-in, the sign-in page explains the missing configuration, and the cron endpoint fails closed (`not_configured`).
+- **Not yet verified — needs a Supabase project and a browser** (the literal Task 12 run; automated in Task 15.2): (1) set `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `SEED_ANALYST_PASSWORD` in `.env.local` and apply the migrations; (2) `npm run seed` twice — the second run must report everything as existing and "7 of 7 expected found"; (3) `npm run dev`, sign in as `analyst.one@gsin-seed.example`; (4) open `/graph`, click an exact-match edge and the dashed lead edge; (5) "View evidence" in the panel must open the text file via a signed URL. This exercises what the stand-ins cannot: Supabase Auth sign-in, Storage upload / signed URLs, PostgREST request shapes (supabase-js upsert / filters), and real browser rendering and interaction timing.
+
 ### Secondary Feature Tests
 
 Investigation Report generation and dashboard analytics are tested independently and must not import or depend on graph rendering code, ensuring their test failures cannot cascade to MVP core tests.
