@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest --run",
     "test:e2e": "playwright test",
-    "test:db": "node scripts/verify-db.mjs"
+    "test:db": "node scripts/verify-db.mjs",
+    "seed": "node --env-file-if-exists=.env.local --conditions=react-server --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/register-ts-paths.mjs scripts/seed.ts"
   },
   "dependencies": {
     "@supabase/ssr": "^0.6.1",

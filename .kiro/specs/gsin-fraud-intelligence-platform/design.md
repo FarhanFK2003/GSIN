@@ -502,7 +502,7 @@ Unparseable phone numbers are stored as raw indicators with `review_status = 'fl
 
 **Applying results.** The engine runs on the server after AI extraction (all of the report's `pending_normalization` indicators, also when AI is unavailable), after manual entry and after an Analyst correction. Results are written only through `apply_indicator_normalization` (service-role-only `SECURITY DEFINER`): under a row lock it applies the result only if `raw_value` still equals the value that was normalized (otherwise `stale` — a concurrent correction always wins), changes only `normalized_value`, `normalization_rule` and — for unparseable values — `review_status = 'flagged'`, never clears an existing flag (e.g. low confidence), skips seed indicators and is a no-op when re-applied. `raw_value`, `original_extraction_value` and all provenance columns are untouched. **Task 7.2 integration point:** an apply result of `normalized` or `flagged` means `normalized_value` may have changed; relationship re-evaluation (see "Relationship revalidation after indicator correction") must run for that indicator at exactly that point in `lib/normalization/normalizationService.ts` (both `normalizePendingIndicators` and `normalizeIndicatorById`). Task 6 itself creates and changes no relationships.
 
-**Open question (Task 11 seed data).** The seed numbers in "Seed Script Design" (`+1 555 0147`, `+44 1632 960123`) do **not** pass `isValid()` with `libphonenumber-js`, so under these rules they would be stored flagged and could not produce the expected A↔C phone match. Valid fictional alternatives exist (e.g. `+1 202 555 0147` — US 555-01xx in a real area code; `+44 20 7946 0958` — Ofcom drama range). To be decided before Task 11.
+**Seed phone numbers (resolved in Task 11).** The originally designed seed numbers (`+1 555 0147`, `+44 1632 960123`) fail `isValid()` with `libphonenumber-js` 1.13.17 (`max` metadata) — the first has too few digits, and the 01632 drama range is not in the library's valid ranges (nor is Ofcom's mobile drama range 07700 900xxx). The normalization rules are unchanged; the seed uses numbers that are both officially reserved for fiction and valid under the production rules — see "Seed Script Design".
 
 ### Matching Engine Interface
 
@@ -1166,9 +1166,11 @@ Investigation Report generation and dashboard analytics are tested independently
 
 ## Seed Script Design
 
-### File: `scripts/seed.ts` (Node.js / tsx)
+### File: `scripts/seed.ts` (Node.js)
 
-The seed script uses the Supabase service-role client and is run via `npx tsx scripts/seed.ts`. It is idempotent: it checks for existing seed data by a known `title` before inserting.
+Run with `npm run seed` = `node --env-file-if-exists=.env.local --conditions=react-server --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/register-ts-paths.mjs scripts/seed.ts` (instead of the `npx tsx` named in tasks.md). Node ≥ 22.18 executes the TypeScript directly (built-in type stripping), so **no `tsx` dependency** is added; `scripts/ts-paths-hooks.mjs` only resolves the `@/` alias and extensionless imports. The `react-server` condition makes `server-only` a no-op, so the seed uses the same service-role client as the server (`lib/supabase/admin.ts`) and the production normalizer, matching engine and corroboration. Requires `NEXT_PUBLIC_SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` and `SEED_ANALYST_PASSWORD` (≥ 12 characters; used only when the seed Analysts are created, never printed). The plan is `lib/seed/seedPlan.ts`, the runner `lib/seed/runSeed.ts`.
+
+**Idempotency (deterministic `seed_key`).** Every report, evidence file and indicator has a seed key (`seed:report:A`, `seed:evidence:B:2`, `seed:indicator:C:phone`, …). Each entity is looked up by seed key and **inserted only if missing** (supabase-js `upsert(..., { onConflict: 'seed_key', ignoreDuplicates: true })` = `ON CONFLICT (seed_key) DO NOTHING`), so a re-run creates nothing and a run after a partial failure adds only what is missing. Existing seed rows are **never updated** (provenance stays as first written); a difference from the plan is reported as drift and fails the run instead of being "repaired". Seed Analysts are found by email (Auth assigns their ids) and created only if absent. Evidence objects use a deterministic path `<reportId>/<uuid derived from the seed key>.txt` and are uploaded with `upsert: false`; an object already stored by a failed earlier run is kept, never overwritten. The only writes a re-run performs are the matching run's bookkeeping (`matching_status`, `matching_updated_at`).
 
 ### Three Synthetic Investment Scam Reports
 
@@ -1177,7 +1179,7 @@ The seed script uses the Supabase service-role client and is run via `npx tsx sc
 - Narrative: Victim received cold-call from "NovaTrade Capital" promising 40% annual returns on crypto trading. Transferred funds to wallet. Contact then ceased.
 - Indicators:
   - URL: `https://novatrade-capital.com/invest` (exact match shared with Report B)
-  - Phone: `+1 555 0147` → E.164: `+15550147` (exact match shared with Report C; +1 555-01xx is the reserved fictional range)
+  - Phone: `+1 202 555 0147` → E.164: `+12025550147` (exact match shared with Report C; NANP 555-0100–0199 fictional range)
   - Social: `@NovaTradeCapital` on Telegram (exact match shared with Report B)
   - Company: `NovaTrade Capital LLC` (exact match shared with Report B and C)
   - Crypto wallet: `bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh` (unique to A)
@@ -1188,10 +1190,10 @@ The seed script uses the Supabase service-role client and is run via `npx tsx sc
 - Narrative: Victim discovered investment platform via Instagram ad. Deposited funds; withdrawal requests were blocked citing "tax clearance fees."
 - Indicators:
   - URL: `https://novatrade-capital.com/invest` (exact match with A)
-  - URL: `https://novatrade-investments.net/portal` (similarity lead with Report C — same subdomain path, different TLD: `.net` vs `.org`)
+  - URL: `https://novatrade-investments.net/portal` (similarity lead with Report C — same host label and path, different TLD: `.net` vs `.org`; `url_tld_subdomain_v1` score 0.9)
   - Social: `@NovaTradeCapital` on Telegram (exact match with A)
   - Company: `NovaTrade Capital LLC` (exact match with A and C)
-  - Phone: `+44 1632 960123` → E.164: `+441632960123` (unique to B; +44 1632 960xxx is the UK reserved fictional range)
+  - Phone: `+44 20 7946 0123` → E.164: `+442079460123` (unique to B; Ofcom London drama range 020 7946 0000–0999)
 - Evidence: `evidence-b1.txt` (fabricated email thread), `evidence-b2.txt` (fabricated withdrawal rejection notice)
 
 **Report C — "Global Nova Investments"**
@@ -1199,13 +1201,20 @@ The seed script uses the Supabase service-role client and is run via `npx tsx sc
 - Narrative: Victim was introduced through a WhatsApp group to a "Global Nova Investments" scheme guaranteeing returns. Losses resulted after funds were transferred.
 - Indicators:
   - URL: `https://novatrade-investments.org/portal` (similarity lead with Report B — `.org` vs `.net`)
-  - Phone: `+1 555 0147` → E.164: `+15550147` (exact match with A)
+  - Phone: `+1 202 555 0147` → E.164: `+12025550147` (exact match with A)
   - Company: `NovaTrade Capital LLC` (exact match with A and B)
   - Social: `@GlobalNovaInvest` on WhatsApp (unique to C)
   - Crypto wallet: `0x71C7656EC7ab88b098defB751B7401B5f6d8976F` (unique to C)
 - Evidence: `evidence-c1.txt` (fabricated WhatsApp transcript)
 
-**Phone validity note.** All seed phone numbers use officially reserved fictional ranges (+1 555-01xx per RFC-limitation conventions for North America, +44 1632 960xxx for the UK). They are validated with `libphonenumber-js` and pass `isValid()`; format validity confirms only a syntactically valid number, not that it is real or assigned.
+**Phone numbers (Task 11 decision).** Both numbers are in ranges officially reserved for fictional use **and** pass the production validation (`libphonenumber-js/max`, `parsePhoneNumberWithError` + `isValid()`, no default country) — asserted in `lib/seed/seedPlan.test.ts`:
+
+| Number | E.164 | Reservation |
+|---|---|---|
+| `+1 202 555 0147` | `+12025550147` | NANPA keeps 555-0100 through 555-0199 reserved for entertainment/advertising (fictitious, non-working) use — https://nanpa.com/numbering/555-line-numbers. Area code 202 is a real NANP area code so the number is structurally valid. |
+| `+44 20 7946 0123` | `+442079460123` | Ofcom sets aside 020 7946 0000 to 020 7946 0999 (London) for TV and radio drama — https://www.ofcom.org.uk/phones-and-broadband/phone-numbers/numbers-for-drama |
+
+Format validity confirms only a syntactically valid number, not that it is assigned or reachable. Other identities are fictional too: emails use the reserved `.example` TLD (`analyst.one@gsin-seed.example`, `analyst.two@gsin-seed.example`), and every evidence file and report narrative is marked as fictional seed data.
 
 ### Expected Relationships After Seeding
 
@@ -1214,21 +1223,24 @@ The seed script uses the Supabase service-role client and is run via `npx tsx sc
 | A ↔ B | `exact_match` | URL `novatrade-capital.com/invest` |
 | A ↔ B | `exact_match` | Telegram `@NovaTradeCapital` |
 | A ↔ B | `exact_match` | Company `NovaTrade Capital LLC` |
-| A ↔ C | `exact_match` | Phone `+15550147` |
+| A ↔ C | `exact_match` | Phone `+12025550147` |
 | A ↔ C | `exact_match` | Company `NovaTrade Capital LLC` |
 | B ↔ C | `exact_match` | Company `NovaTrade Capital LLC` |
 | B ↔ C | `similarity_lead` | URL `novatrade-investments.net/portal` ≈ `novatrade-investments.org/portal` |
 
 ### Seed Script Steps
 
-1. Create a service-role Supabase client using `SUPABASE_SERVICE_ROLE_KEY`.
-2. Upsert two seed Analyst accounts (email/password) via `supabase.auth.admin.createUser`.
-3. Insert Reports A, B, C (Analyst 1 authors A and B; Analyst 2 authors C — enabling independence checks).
-4. Upload evidence text files to the private `evidence` bucket under `<reportId>/<uuid>.<ext>` (never the original filename in the path) and insert their `evidence_files` rows promptly (cleanup treats unreferenced `evidence` objects older than 1 hour as orphans).
-5. Insert `evidence_files` records.
-6. Insert `indicators` with all provenance fields; mark `extraction_method = 'seed_script'`.
-7. Run `matchingEngine.runMatching` for each report to generate relationships, or insert relationships directly with `extraction_method = 'seed_script'`.
-8. Log inserted record counts and confirm no errors.
+1. Create the service-role client (`createSupabaseAdminClient`).
+2. Ensure the two seed Analysts (`auth.admin.listUsers` by email; `auth.admin.createUser` with `email_confirm` only when missing).
+3. Insert missing Reports A, B, C (Analyst 1 authors A and B; Analyst 2 authors C — enabling independence checks).
+4. For each missing evidence file: upload to the private `evidence` bucket at its deterministic `<reportId>/<uuid>.txt` path (never the original filename), then insert its `evidence_files` row (server-computed SHA-256, `extraction_path = 'direct_text'`, `extracted_text` = content) — promptly, since cleanup treats unreferenced `evidence` objects older than 1 hour as orphans.
+5. Insert missing indicators with full provenance: `extraction_method = 'seed_script'`, `original_extraction_value` = raw value, evidence file, extraction timestamp, and `normalized_value` / `normalization_rule` from the production normalizer (normalization deliberately skips `seed_script` rows, so the seed supplies them). Mark the seed reports' `extraction_status = 'succeeded'` once (only while still `pending`), so the UI does not offer an AI run for them.
+6. Run the production matching engine (`runMatchingAndRecordStatus`) for A, B and C. Relationships are therefore **discovered**, not inserted by hand: they carry the engine's provenance and no `seed_key` (the unique pair index keeps them idempotent); corroboration is recalculated by the engine.
+7. Verify (Task 11.2): exactly the seven relationships below exist among the seed reports — no missing, no unexpected — and report counts, corroborated indicators and any drift. The script exits non-zero on any mismatch.
+
+Expected corroboration after seeding: the A↔C phone and company indicators and the B↔C company indicator are independent (different Analysts, files and content hashes), so A/C phone and A/B/C company become `corroborated`; A↔B pairs share an Analyst (`same_analyst`), and the similarity lead never counts.
+
+**Verification.** `lib/seed/runSeed.test.ts` runs the real seed orchestration, normalizer, matching engine and match rules against an in-memory Supabase stand-in (fresh run, re-run with no changes, recovery after failed runs, drift). `supabase/verify/task11_seed.sql` — generated from the plan by `scripts/generate-seed-verify-sql.ts` and checked for staleness by a unit test — replays the seed's writes as `service_role` on PostgreSQL twice, records the proposed relationships through `record_relationship`, runs corroboration, and proves nothing changes on the second pass. Neither exercises hosted Supabase Auth, Storage or PostgREST; run `npm run seed` against a real project to verify those.
 
 ---
 

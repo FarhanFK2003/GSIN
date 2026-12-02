@@ -8,10 +8,9 @@
 //   authorizes the operation first.
 // - `server-only` resolves to a no-op only under the React Server Components
 //   ("react-server") export condition that Next.js applies to server code. Imported
-//   anywhere else — including a plain Node/tsx CLI process — it throws at import time.
-//   This module therefore cannot be imported directly by the seed script
-//   (`npx tsx scripts/seed.ts`); how the seed script obtains a service-role client is
-//   to be decided in Task 11.
+//   anywhere else — including a plain Node CLI process — it throws at import time.
+//   The seed script (Task 11, `npm run seed`) runs Node with `--conditions=react-server`,
+//   so it uses this same client; no other CLI entry point exists.
 import "server-only";
 import { createClient } from "@supabase/supabase-js";
 

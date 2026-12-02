@@ -159,12 +159,12 @@ Tasks are ordered so each step wires into the previous one: the database schema 
     - On node/edge click: detail panel showing source report, corroboration level, supporting evidence; for edges: relationship type, shared indicators, normalized values, match method, source report and evidence links opening the signed-URL evidence viewer; similarity leads labeled "Potential Lead" distinct from confirmed
     - _Requirements: 4.1, 4.2, 4.3, 6.2, 6.3_
 
-- [ ] 11. Seed script
-  - [ ] 11.1 Write synthetic data and seed script
+- [x] 11. Seed script
+  - [x] 11.1 Write synthetic data and seed script
     - `scripts/seed.ts` (run via `npx tsx`): service-role client, reliably idempotent via deterministic `seed_key` values (e.g., `seed:report:A`, `seed:evidence:A:1`, `seed:indicator:A:url`) with per-entity idempotent upserts keyed on `seed_key` — repeated execution never creates duplicate reports, evidence, indicators, or relationships, including recovery after a partial seed failure (skip-or-update per entity rather than abort, so a prior failed run is repaired on the next run); two seed Analysts; Reports A/B/C with the design's indicators (shared URL/Telegram/company, E.164 phones in reserved fictional ranges, similarity pair `.net` vs `.org`); evidence files uploaded to storage (skip upload when an object with the same content hash/seed key already exists); indicators with `extraction_method='seed_script'` and full provenance; matching run per report
     - _Requirements: 9.1, 9.2, 9.3, 9.4, 9.5_
 
-  - [ ] 11.2 Verify expected relationships after seeding
+  - [x] 11.2 Verify expected relationships after seeding
     - Automated check asserting the seven expected relationships: A↔B ×3 exact, A↔C ×2 exact, B↔C exact (company), B↔C similarity_lead (URL pair); both types discovered without manual intervention on a fresh environment
     - _Requirements: 9.6, 5.3_
 

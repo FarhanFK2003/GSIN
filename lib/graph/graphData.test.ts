@@ -62,7 +62,7 @@ describe("loadGraphData", () => {
 
   it("column lists match the database verification (supabase/verify/task10_graph_reads.sql)", async () => {
     const { readFileSync } = await import("node:fs");
-    const sql = readFileSync("supabase/verify/task10_graph_reads.sql", "utf8");
+    const sql = readFileSync("supabase/verify/task10_graph_reads.sql", "utf8").replace(/\r\n/g, "\n"); // CRLF-safe
     for (const columns of Object.values(GRAPH_COLUMNS)) expect(sql).toContain(`select ${columns}\n`);
   });
 
