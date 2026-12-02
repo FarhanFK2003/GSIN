@@ -11,6 +11,11 @@ vi.mock("next/link", () => ({
   default: (props: { href: string; children: unknown }) => createElement("a", { href: props.href }, props.children as never),
 }));
 vi.mock("@/app/_components/app-header", () => ({ AppHeader: () => createElement("header", null, "header") }));
+// The selection component navigates to the generated report (app router not mounted in a static render).
+vi.mock("next/navigation", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
+}));
 
 const db = memorySupabase();
 const state = { user: null as { id: string; email: string } | null, adminCreated: 0, failing: false };

@@ -157,6 +157,3 @@ export function validateSelection(selected: string[], readableReportIds: Set<str
   }
   return { ok: true, reportIds: ids };
 }
-
-/** Task 13.2 → 14 seam: returned for a valid selection until generation exists. */
-export const GENERATION_NOT_AVAILABLE = "Investigation report generation is not available yet.";

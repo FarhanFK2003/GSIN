@@ -9,6 +9,9 @@ import { requireAnalystForPage } from "@/lib/supabase/requireAnalyst";
 import { ReportSelection } from "./report-selection";
 
 export const metadata: Metadata = { title: "Dashboard — GSIN" };
+// Investigation report generation (an AI call of up to 40 s) runs in a Server Action
+// invoked from this page.
+export const maxDuration = 60;
 
 const utc = (iso: string) => `${new Date(iso).toLocaleString("en-US", { timeZone: "UTC" })} UTC`;
 

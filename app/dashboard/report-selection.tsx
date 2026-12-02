@@ -3,6 +3,7 @@
 // Report selection for an investigation report (Task 13.2). The same rule is checked here
 // (instant feedback) and again on the server by requestInvestigationReport.
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useMemo, useState, useTransition } from "react";
 import { requestInvestigationReport } from "@/app/investigations/actions";
 import { SELECTION_LIMITS, validateSelection, type DashboardReport } from "@/lib/dashboard/buildDashboard";
@@ -23,6 +24,7 @@ export function ReportSelection({
   const [selected, setSelected] = useState<string[]>([]);
   const [message, setMessage] = useState<{ tone: "error" | "info"; text: string } | null>(null);
   const [pending, startTransition] = useTransition();
+  const router = useRouter();
   const titles = useMemo(() => new Map(reports.map((r) => [r.id, r.title])), [reports]);
   const readable = useMemo(() => new Set(reports.map((r) => r.id)), [reports]);
   const check = validateSelection(selected, readable, links);
@@ -35,8 +37,14 @@ export function ReportSelection({
 
   const generate = () =>
     startTransition(async () => {
+      setMessage(null);
       const result = await requestInvestigationReport(selected);
-      setMessage(result.ok ? { tone: "info", text: "Investigation report requested." } : { tone: result.notAvailable ? "info" : "error", text: result.error });
+      if (result.ok) {
+        setMessage({ tone: "info", text: result.duplicate ? "Opening the report you just generated…" : "Report generated. Opening…" });
+        router.push(`/investigations/${result.investigationReportId}`);
+      } else {
+        setMessage({ tone: "error", text: result.error });
+      }
     });
 
   return (
@@ -118,7 +126,7 @@ export function ReportSelection({
           onClick={generate}
           className="rounded-md bg-cyan-500 px-3 py-1.5 text-sm font-semibold text-slate-950 hover:bg-cyan-400 disabled:cursor-not-allowed disabled:opacity-50"
         >
-          {pending ? "Checking…" : "Generate investigation report"}
+          {pending ? "Generating — this can take up to a minute…" : "Generate investigation report"}
         </button>
         <span className="text-xs text-slate-400" role="status">
           {selected.length} selected (choose {SELECTION_LIMITS.min}–{SELECTION_LIMITS.max} related reports)

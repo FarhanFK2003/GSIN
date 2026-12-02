@@ -181,16 +181,16 @@ Tasks are ordered so each step wires into the previous one: the database schema 
     - UI to select a set of related reports and trigger investigation report generation
     - _Requirements: 7.2_
 
-- [ ] 14. Investigation Report generation (secondary)
-  - [ ] 14.1 Implement SummaryProvider and report generator
+- [x] 14. Investigation Report generation (secondary)
+  - [x] 14.1 Implement SummaryProvider and report generator
     - `lib/investigation/reportGenerator.ts` with SummaryProvider from env; SummaryProvider init/invocation lazily validates its required env (e.g., `SUMMARY_MODEL`, API key) and returns a descriptive configuration error (e.g., "SUMMARY_MODEL is not configured — set it to enable report generation") — never a startup failure; prompt with `[[indicator:<id>]]` / `[[report:<id>]]` citation markers; regex extraction; `CitationValidationError` when citations empty or any requested report uncited; similarity leads presented as potential leads; mandatory disclaimer text (leads, not legal determinations)
     - _Requirements: 7.2, 7.3, 7.4, 10.1, 10.2_
 
-  - [ ] 14.2 Build report view and download
+  - [x] 14.2 Build report view and download
     - `/investigations/[id]` view with cited indicators/reports, disclaimer, and download; report persisted via service role after validation only
     - _Requirements: 7.4, 7.5_
 
-  - [ ]* 14.3 Write unit and property tests for report generation
+  - [x]* 14.3 Write unit and property tests for report generation
     - Citation regex, blocking behavior with mocked AI
     - **Property 12: Citation Blocking** — **Validates: Requirements 7.3**
 

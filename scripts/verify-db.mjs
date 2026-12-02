@@ -80,6 +80,7 @@ const U2 = "88888888-8888-4888-8888-888888888888";
 const F4 = "e4000000-0000-4000-8000-0000000000e4";
 const F7 = "e7000000-0000-4000-8000-0000000000e7";
 const cleanup = `
+  delete from public.investigation_reports where id in (select investigation_report_id from public.investigation_report_sources where scam_report_id in ('${R}', '${R7}'));
   delete from public.indicator_corroboration_evidence where indicator_id in (select id from public.indicators where report_id in ('${R}', '${R7}'));
   delete from public.relationships where report_a_id in ('${R}', '${R7}') or report_b_id in ('${R}', '${R7}');
   delete from public.indicators where report_id = '${R7}';
@@ -449,6 +450,25 @@ const races = {
       ["recalculation waited for the dispute's lock", b.ms >= 700],
       ["recalculation saw the committed dispute and downgraded", b.stdout === "downgraded"],
       ["indicator is unverified", level === "unverified"],
+    ];
+  },
+
+  async "concurrent identical investigation report submissions create exactly one report"() {
+    const { x } = await corroborationFixture();
+    const summary = `[[report:${R}]] and [[report:${R7}]] share [[indicator:${x}]].`;
+    const call = `select public.record_investigation_report('${U}', array['${R}', '${R7}']::uuid[], 'Race', '${summary}',
+      array['${R}', '${R7}']::uuid[], array['${x}']::uuid[], 'Leads, not legal determinations.', 'm')`;
+    const a = sql(`begin; ${call} ->> 'status'; select pg_sleep(1.5); commit;`);
+    await sleep(400);
+    const b = await timed(sql(`${call} ->> 'status';`));
+    const ra = await a;
+    const count = await sqlOk(
+      `select count(*) from public.investigation_reports r where exists (select 1 from public.investigation_report_sources s where s.investigation_report_id = r.id and s.scam_report_id = '${R}');`,
+    );
+    return [
+      ["first session created the report", ra.code === 0 && ra.stdout.split("\n")[0] === "created"],
+      ["second session waited, then received the existing report", b.code === 0 && b.stdout === "duplicate" && b.ms >= 700],
+      ["exactly one report stored", count === "1"],
     ];
   },
 
