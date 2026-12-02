@@ -142,7 +142,7 @@ Tasks are ordered so each step wires into the previous one: the database schema 
     - **Property 8: Independence Failure Reason Recorded** — **Validates: Requirements 4.6**
     - **Property 14: Human-Reviewed Audit Completeness** — **Validates: Requirements 4.7**
 
-- [ ] 9. Checkpoint - Core backend chain verified
+- [x] 9. Checkpoint - Core backend chain verified
   - Ensure all tests pass (unit, property, schema integration), ask the user if questions arise.
   - _Requirements: 5.3 (backend half)_
 
