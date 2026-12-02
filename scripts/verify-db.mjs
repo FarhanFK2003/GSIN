@@ -76,9 +76,14 @@ const R = "c4000000-0000-4000-8000-0000000000c4";
 const HASH = "a".repeat(64);
 
 const R7 = "c7000000-0000-4000-8000-0000000000c7";
+const U2 = "88888888-8888-4888-8888-888888888888";
+const F4 = "e4000000-0000-4000-8000-0000000000e4";
+const F7 = "e7000000-0000-4000-8000-0000000000e7";
 const cleanup = `
+  delete from public.indicator_corroboration_evidence where indicator_id in (select id from public.indicators where report_id in ('${R}', '${R7}'));
   delete from public.relationships where report_a_id in ('${R}', '${R7}') or report_b_id in ('${R}', '${R7}');
   delete from public.indicators where report_id = '${R7}';
+  delete from public.evidence_files where report_id = '${R7}';
   delete from public.scam_reports where id = '${R7}';
   delete from public.evidence_upload_reservations where report_id = '${R}';
   delete from public.indicators where report_id = '${R}';
@@ -102,6 +107,27 @@ async function matchFixture() {
   return { x: await add(R), y: await add(R7) };
 }
 
+// Task 8: an independent pair (different analysts, files and content hashes).
+async function corroborationFixture() {
+  await setup();
+  await sqlOk(`
+    insert into auth.users (id, email) values ('${U2}', 'race2@example.test') on conflict (id) do nothing;
+    insert into public.scam_reports (id, analyst_id, title, description) values ('${R7}', '${U2}', 'Race 2', 'Race 2');
+    insert into public.evidence_files (id, report_id, file_name, storage_path, mime_type, size_bytes, content_hash, extraction_path) values
+      ('${F4}', '${R}', 'a.txt', '${R}/a.txt', 'text/plain', 1, repeat('4', 64), 'direct_text'),
+      ('${F7}', '${R7}', 'b.txt', '${R7}/b.txt', 'text/plain', 1, repeat('7', 64), 'direct_text');`);
+  const add = async (report, analyst, file) => {
+    const id = await sqlOk(
+      `select public.add_manual_indicator('${report}', '${analyst}', 'url', 'https://novatrade.com/', '${file}') ->> 'indicator_id';`,
+    );
+    await sqlOk(`select public.apply_indicator_normalization('${id}', 'https://novatrade.com/', 'https://novatrade.com/', 'url_canonicalization_v1');`);
+    return id;
+  };
+  const x = await add(R, U, F4);
+  const y = await add(R7, U2, F7);
+  const rel = await sqlOk(`select public.record_relationship('${x}', '${R}', '${y}', '${R7}', 'exact_match', 1.0, null) ->> 'relationship_id';`);
+  return { x, y, rel };
+}
 
 async function setup(existingEvidence = 0) {
   await sqlOk(cleanup);
@@ -392,6 +418,37 @@ const races = {
       ["re-evaluation waited for the correction's lock", b.ms >= 700],
       ["re-evaluation reported the concurrent change instead of 'unchanged'", b.stdout === "changed"],
       ["re-evaluating the current values moves it to needs_review", again === "needs_review"],
+    ];
+  },
+
+  async "concurrent corroboration recalculation is serialized and idempotent"() {
+    const { x } = await corroborationFixture();
+    const call = `select public.recalculate_indicator_corroboration('${x}') ->> 'status'`;
+    const a = sql(`begin; ${call}; select pg_sleep(1.5); commit;`);
+    await sleep(400);
+    const b = await timed(sql(`${call};`));
+    const ra = await a;
+    const audits = await sqlOk(`select count(*) from public.analyst_audit_log where target_id = '${x}' and action_type = 'indicator_corroborated';`);
+    const rows = await sqlOk(`select count(*) from public.indicator_corroboration_evidence where indicator_id = '${x}';`);
+    return [
+      ["first session corroborated", ra.code === 0 && ra.stdout.split("\n")[0] === "corroborated"],
+      ["second session waited, then found nothing to change", b.code === 0 && b.stdout === "unchanged" && b.ms >= 700],
+      ["one audit entry, one independence row", audits === "1" && rows === "1"],
+    ];
+  },
+
+  async "recalculation racing a dispute of its only support never keeps stale corroboration"() {
+    const { x, rel } = await corroborationFixture();
+    await sqlOk(`select public.recalculate_indicator_corroboration('${x}');`);
+    const a = sql(`begin; select public.review_corroboration('relationships', '${rel}', '${U2}', 'disputed'); select pg_sleep(1.5); commit;`);
+    await sleep(400);
+    const b = await timed(sql(`select public.recalculate_indicator_corroboration('${x}') ->> 'status';`));
+    await a;
+    const level = await sqlOk(`select corroboration_level from public.indicators where id = '${x}';`);
+    return [
+      ["recalculation waited for the dispute's lock", b.ms >= 700],
+      ["recalculation saw the committed dispute and downgraded", b.stdout === "downgraded"],
+      ["indicator is unverified", level === "unverified"],
     ];
   },
 

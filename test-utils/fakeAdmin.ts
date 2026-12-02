@@ -33,7 +33,10 @@ export function fakeAdmin(options: FakeAdminOptions = {}) {
   const client = {
     rpc: async (name: string, args: Record<string, unknown>) => {
       calls.push({ kind: "rpc", name, args });
-      const handler = options.rpc?.[name];
+      // Task 8: corroboration recalculation runs after most matching paths; unless a test
+      // scripts it, it reports "unchanged".
+      const unchanged: RpcHandler = () => ({ data: { status: "unchanged" } });
+      const handler = options.rpc?.[name] ?? (name === "recalculate_indicator_corroboration" ? unchanged : undefined);
       if (!handler) return { data: null, error: { message: `unexpected rpc ${name}` } };
       const result = handler(args);
       return { data: result.data ?? null, error: result.error ?? null };

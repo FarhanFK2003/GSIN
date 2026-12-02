@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { z } from "zod";
 import { AppHeader } from "@/app/_components/app-header";
 import { EvidenceViewer } from "@/app/_components/evidence-viewer";
+import { explainCorroboration, type ViewIndependenceRow, type ViewIndicator } from "@/lib/matching/corroborationView";
 import { MAX_EVIDENCE_FILES_PER_REPORT } from "@/lib/storage/fileValidation";
 import { requireAnalystForPage } from "@/lib/supabase/requireAnalyst";
 import { AddEvidence } from "./add-evidence";
@@ -86,7 +87,7 @@ export default async function ReportPage({ params }: { params: Promise<{ id: str
     supabase
       .from("relationships")
       .select(
-        "id, report_a_id, report_b_id, relationship_type, shared_normalized_value, similarity_score, normalization_rule, similarity_algorithm, discovery_timestamp, review_status",
+        "id, report_a_id, report_b_id, indicator_a_id, indicator_b_id, relationship_type, shared_normalized_value, similarity_score, normalization_rule, similarity_algorithm, discovery_timestamp, review_status, corroboration_level",
       )
       .or(`report_a_id.eq.${id},report_b_id.eq.${id}`)
       .order("discovery_timestamp", { ascending: false })
@@ -94,6 +95,52 @@ export default async function ReportPage({ params }: { params: Promise<{ id: str
   ]);
 
   if (!report) notFound();
+
+  // Task 8: corroboration explanation, from RLS-readable rows only.
+  const indicatorRows = (indicators ?? []) as IndicatorRow[];
+  const relationshipRows = (relationships ?? []) as RelationshipRow[];
+  const ownIds = new Set(indicatorRows.map((i) => i.id));
+  const counterpartIds = [
+    ...new Set(relationshipRows.flatMap((r) => [r.indicator_a_id, r.indicator_b_id]).filter((x) => !ownIds.has(x))),
+  ];
+  const otherReportIds = [
+    ...new Set(relationshipRows.flatMap((r) => [r.report_a_id, r.report_b_id]).filter((x) => x !== id)),
+  ];
+  const [{ data: supporters }, { data: checks }, { data: otherReports }] = await Promise.all([
+    counterpartIds.length
+      ? supabase.from("indicators").select("id, normalized_value, evidence_file_id, corroboration_level").in("id", counterpartIds)
+      : Promise.resolve({ data: [] }),
+    ownIds.size
+      ? supabase
+          .from("indicator_corroboration_evidence")
+          .select("indicator_id, supporting_indicator_id, is_independent, independence_failure_reason")
+          .in("indicator_id", [...ownIds])
+      : Promise.resolve({ data: [] }),
+    otherReportIds.length
+      ? supabase.from("scam_reports").select("id, analyst_id").in("id", otherReportIds)
+      : Promise.resolve({ data: [] }),
+  ]);
+  const checkRows = (checks ?? []) as ViewIndependenceRow[];
+  const corroboration = explainCorroboration(
+    indicatorRows as unknown as ViewIndicator[],
+    (supporters ?? []) as ViewIndicator[],
+    relationshipRows,
+    checkRows,
+  );
+  const authoredOther = new Set(
+    ((otherReports ?? []) as { id: string; analyst_id: string }[]).filter((r) => r.analyst_id === user.id).map((r) => r.id),
+  );
+  const involvedRelationshipIds = new Set(
+    relationshipRows
+      .filter((r) => report.analyst_id === user.id || authoredOther.has(r.report_a_id) || authoredOther.has(r.report_b_id))
+      .map((r) => r.id),
+  );
+  const independence = new Map<string, { isIndependent: boolean; reason: string | null }>();
+  for (const r of relationshipRows) {
+    const [own, other] = ownIds.has(r.indicator_a_id) ? [r.indicator_a_id, r.indicator_b_id] : [r.indicator_b_id, r.indicator_a_id];
+    const row = checkRows.find((c) => c.indicator_id === own && c.supporting_indicator_id === other);
+    if (row) independence.set(r.id, { isIndependent: row.is_independent, reason: row.independence_failure_reason });
+  }
   const evidenceRows = (evidence ?? []) as EvidenceRow[];
   const manualUrls = (report.manual_urls ?? []) as string[];
   const manualPhones = (report.manual_phones ?? []) as string[];
@@ -192,7 +239,8 @@ export default async function ReportPage({ params }: { params: Promise<{ id: str
           extractionStatus={report.extraction_status}
           extractionError={report.extraction_error}
           extractionUpdatedAt={report.extraction_updated_at}
-          indicators={(indicators ?? []) as IndicatorRow[]}
+          indicators={indicatorRows}
+          corroboration={corroboration}
           evidence={evidenceRows.map((row) => ({ id: row.id, name: row.file_name }))}
         />
 
@@ -201,7 +249,9 @@ export default async function ReportPage({ params }: { params: Promise<{ id: str
           isOwner={report.analyst_id === user.id}
           matchingStatus={report.matching_status}
           matchingError={report.matching_error}
-          relationships={(relationships ?? []) as RelationshipRow[]}
+          relationships={relationshipRows}
+          involvedRelationshipIds={involvedRelationshipIds}
+          independence={independence}
         />
       </main>
     </div>

@@ -144,7 +144,8 @@ describe("runMatching", () => {
     await runMatching(admin.client, R1);
     const selects = admin.calls.filter((c) => c.kind === "select").map((c) => (c.args as { filters: unknown[] }).filters);
     expect(selects[0]).toEqual([["eq", "report_id", R1], ["not.is", "normalized_value", null]]);
-    for (const filters of selects.slice(1)) expect(filters).toContainEqual(["neq", "report_id", R1]);
+    expect(selects[1]).toEqual([["eq", "report_id", R1], ["eq", "corroboration_level", "corroborated"]]); // Task 8 recalculation set
+    for (const filters of selects.slice(2)) expect(filters).toContainEqual(["neq", "report_id", R1]);
   });
 
   it("excludes NULL (unparseable / pending) values and same-report pairs", async () => {

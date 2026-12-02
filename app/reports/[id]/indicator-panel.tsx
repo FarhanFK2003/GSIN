@@ -1,7 +1,9 @@
 // Indicator review panel (Task 5.4). Server component: renders RLS-readable indicators with
 // provenance; owner-only controls are client components backed by authorized actions.
 import { EditIndicator, ManualIndicatorForm, RunExtractionButton } from "./indicator-controls";
+import { EXCLUSION_LABELS, LEVEL_LABELS, type IndicatorCorroborationView } from "@/lib/matching/corroborationView";
 import { INDICATOR_TYPE_LABELS } from "./indicator-labels";
+import { ReviewControls } from "./review-controls";
 
 export interface IndicatorRow {
   id: string;
@@ -36,6 +38,28 @@ function ConfidenceBadge({ score }: { score: number | null }) {
   );
 }
 
+function CorroborationLine({ level, view }: { level: string; view?: IndicatorCorroborationView }) {
+  const tone =
+    level === "corroborated" || level === "human-reviewed"
+      ? "text-emerald-300"
+      : level === "disputed" || level === "invalidated"
+        ? "text-rose-300"
+        : "text-slate-400";
+  return (
+    <p className="mt-1 text-xs text-slate-500">
+      Corroboration: <span className={tone}>{LEVEL_LABELS[level] ?? level}</span>
+      {view ? (
+        <>
+          {" "}
+          · Independent supporting sources: {view.independentSources}
+          {view.independentSources > 0 ? " (plus this indicator)" : ""}
+          {view.excluded.length > 0 ? ` · Not counted: ${view.excluded.map((r) => EXCLUSION_LABELS[r] ?? r).join("; ")}` : ""}
+        </>
+      ) : null}
+    </p>
+  );
+}
+
 function methodLabel(row: IndicatorRow): string {
   if (row.extraction_method === "manual_entry") return "Manual entry";
   if (row.extraction_method === "seed_script") return "Seed data";
@@ -50,6 +74,7 @@ export function IndicatorPanel({
   extractionUpdatedAt,
   indicators,
   evidence,
+  corroboration,
 }: {
   reportId: string;
   isOwner: boolean;
@@ -58,6 +83,7 @@ export function IndicatorPanel({
   extractionUpdatedAt: string | null;
   indicators: IndicatorRow[];
   evidence: { id: string; name: string }[];
+  corroboration: Map<string, IndicatorCorroborationView>;
 }) {
   const evidenceNames = new Map(evidence.map((e) => [e.id, e.name]));
 
@@ -140,9 +166,14 @@ export function IndicatorPanel({
                 </div>
                 <p className="mt-2 text-xs text-slate-500">
                   Source: {source} · {methodLabel(row)} ·{" "}
-                  {new Date(row.extraction_timestamp).toLocaleString("en-US", { timeZone: "UTC" })} UTC · Review: {row.review_status} ·
-                  Corroboration: {row.corroboration_level}
+                  {new Date(row.extraction_timestamp).toLocaleString("en-US", { timeZone: "UTC" })} UTC · Review: {row.review_status}
                 </p>
+                <CorroborationLine level={row.corroboration_level} view={corroboration.get(row.id)} />
+                {isOwner ? (
+                  <div className="mt-2">
+                    <ReviewControls targetType="indicator" targetId={row.id} level={row.corroboration_level} canConfirm />
+                  </div>
+                ) : null}
                 {isOwner && row.extraction_method !== "seed_script" ? (
                   <div className="mt-2">
                     <EditIndicator indicatorId={row.id} currentValue={row.raw_value} />

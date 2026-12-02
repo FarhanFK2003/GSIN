@@ -2,7 +2,9 @@
 // relationships this report participates in. Similarity leads are labelled as potential
 // leads only; relationships in review are never presented as valid matches.
 import Link from "next/link";
+import { EXCLUSION_LABELS, LEVEL_LABELS } from "@/lib/matching/corroborationView";
 import { RetryMatchingButton } from "./retry-matching-button";
+import { ReviewControls } from "./review-controls";
 
 export interface RelationshipRow {
   id: string;
@@ -15,6 +17,9 @@ export interface RelationshipRow {
   similarity_algorithm: string | null;
   discovery_timestamp: string;
   review_status: string;
+  corroboration_level: string;
+  indicator_a_id: string;
+  indicator_b_id: string;
 }
 
 const MATCHING_STATUS_LABELS: Record<string, string> = {
@@ -23,18 +28,30 @@ const MATCHING_STATUS_LABELS: Record<string, string> = {
   failed: "Matching failed",
 };
 
+function independenceText(check?: { isIndependent: boolean; reason: string | null }): string {
+  if (!check) return " · Independence: not established (no evidence file on one side, or not checked yet).";
+  if (check.isIndependent) return " · Independent sources: different Analysts, evidence files and content.";
+  return ` · Not independent: ${EXCLUSION_LABELS[check.reason ?? ""] ?? check.reason}.`;
+}
+
 export function RelationshipPanel({
   reportId,
   isOwner,
   matchingStatus,
   matchingError,
   relationships,
+  involvedRelationshipIds,
+  independence,
 }: {
   reportId: string;
   isOwner: boolean;
   matchingStatus: string;
   matchingError: string | null;
   relationships: RelationshipRow[];
+  /** Relationships whose reports include one authored by the signed-in Analyst. */
+  involvedRelationshipIds: Set<string>;
+  /** Stored independence check for the pair, keyed by relationship id. */
+  independence: Map<string, { isIndependent: boolean; reason: string | null }>;
 }) {
   return (
     <section className="mt-10">
@@ -77,6 +94,24 @@ export function RelationshipPanel({
                   </Link>
                 </div>
                 <p className="mt-2 break-all font-mono text-sm text-slate-200">{rel.shared_normalized_value}</p>
+                <p className="mt-1 text-xs text-slate-500">
+                  Corroboration level: {LEVEL_LABELS[rel.corroboration_level] ?? rel.corroboration_level}
+                  {lead
+                    ? " · Similarity leads never count as corroborating evidence."
+                    : inReview
+                      ? " · Not counted as evidence while under review."
+                      : independenceText(independence.get(rel.id))}
+                </p>
+                {involvedRelationshipIds.has(rel.id) ? (
+                  <div className="mt-2">
+                    <ReviewControls
+                      targetType="relationship"
+                      targetId={rel.id}
+                      level={rel.corroboration_level}
+                      canConfirm={!inReview}
+                    />
+                  </div>
+                ) : null}
                 <p className="mt-1 text-xs text-slate-500">
                   {lead ? `Algorithm ${rel.similarity_algorithm}` : `Rule ${rel.normalization_rule}`} · discovered{" "}
                   {new Date(rel.discovery_timestamp).toLocaleString("en-US", { timeZone: "UTC" })} UTC

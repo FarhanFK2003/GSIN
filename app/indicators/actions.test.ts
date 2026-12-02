@@ -362,6 +362,7 @@ describe("matching and relationship re-evaluation after manual entry and correct
         }
         if (q.columns === "report_id") return { data: { report_id: REPORT } };
         if (q.filters.some(([op]) => op === "not.is")) return { data: [] }; // matching: no normalized indicators
+        if (q.columns === "id") return { data: [] }; // Task 8: no corroborated indicators
         return { data: { id: INDICATOR, indicator_type: "url", raw_value: "https://corrected.example" } };
       },
     });
@@ -404,7 +405,7 @@ describe("matching and relationship re-evaluation after manual entry and correct
         apply_indicator_normalization: () => ({ data: { status: "normalized" } }),
       },
       select: (table, q) =>
-        table === "relationships" || q.filters.some(([op]) => op === "not.is")
+        table === "relationships" || q.columns === "id" || q.filters.some(([op]) => op === "not.is")
           ? { data: [] }
           : { data: { id: INDICATOR, indicator_type: "url", raw_value: "https://x.example" } },
     });

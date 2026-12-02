@@ -124,20 +124,20 @@ Tasks are ordered so each step wires into the previous one: the database schema 
     - **Property 4: Match Type Assignment** — **Validates: Requirements 3.6**
     - **Property 13: No Self-Relationships** — **Validates: Requirements 3.2**
 
-- [ ] 8. Corroboration and independence
-  - [ ] 8.1 Implement independence checker
+- [x] 8. Corroboration and independence
+  - [x] 8.1 Implement independence checker
     - `checkIndependence`: for each candidate corroborating evidence instance, verify distinct analysts, distinct evidence files, distinct content hashes; failure reasons `same_analyst` / `same_evidence_file` / `duplicate_evidence_content`; record `indicator_corroboration_evidence` rows mapping each qualifying independent evidence instance to the indicator
     - _Requirements: 4.5, 4.6_
 
-  - [ ] 8.2 Implement corroboration transitions and analyst review actions
+  - [x] 8.2 Implement corroboration transitions and analyst review actions
     - Corroboration is evaluated over qualifying independent evidence instances backing the same indicator: count distinct qualifying evidence instances where each is backed by a distinct analyst, a distinct evidence file, and a distinct content hash (per 8.1's three-way independence check) — NOT relationship edges and NOT report occurrences; escalate to `corroborated` only when ≥2 such independent evidence instances exist with exact_match on the shared normalized value; similarity leads never qualify as corroborating evidence and never escalate; `human-reviewed` only via explicit Analyst action (recorded in audit log with analyst id + timestamp); `disputed`/`invalidated` transitions recorded; independence-failure reason surfaced to Analyst
     - _Requirements: 4.4, 4.5, 4.6, 4.7, 4.8, 10.3_
 
-  - [ ] 8.3 Build review actions UI
+  - [x] 8.3 Build review actions UI
     - Confirm/dispute/invalidate actions on indicator and relationship detail panels with audit attribution and corroboration-level display
     - _Requirements: 4.7, 4.8, 11.3_
 
-  - [ ]* 8.4 Write unit and property tests for corroboration
+  - [x]* 8.4 Write unit and property tests for corroboration
     - **Property 7: Corroboration Requires Independence** — **Validates: Requirements 4.4, 4.5**
     - **Property 8: Independence Failure Reason Recorded** — **Validates: Requirements 4.6**
     - **Property 14: Human-Reviewed Audit Completeness** — **Validates: Requirements 4.7**

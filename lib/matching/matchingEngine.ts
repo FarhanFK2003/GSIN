@@ -19,6 +19,7 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { INDICATOR_TYPES, type IndicatorType } from "@/lib/extraction/types";
+import { recalculateCorroboration } from "./corroboration";
 import {
   URL_SIMILARITY_ALGORITHM,
   parseUrlForSimilarity,
@@ -45,6 +46,9 @@ export interface MatchingSummary {
   rejected: number;
   errors: number;
   truncated: boolean;
+  /** Task 8: indicators whose corroboration was recalculated, and failures among them. */
+  corroborationChecked: number;
+  corroborationErrors: number;
 }
 
 export type RecordStatus = "created" | "exists" | "reactivated" | "conflict" | "rejected" | "error";
@@ -185,6 +189,8 @@ export async function runMatching(admin: SupabaseClient, reportId: string): Prom
     rejected: 0,
     errors: 0,
     truncated: false,
+    corroborationChecked: 0,
+    corroborationErrors: 0,
   };
 
   const { data, error } = await admin
@@ -200,7 +206,25 @@ export async function runMatching(admin: SupabaseClient, reportId: string): Prom
   const own = rows
     .map(toMatchable)
     .filter((m): m is MatchableIndicator => m !== null && m.normalizedValue !== null && m.reportId === reportId);
-  if (own.length === 0) return summary;
+  // Task 8: corroboration is recalculated for the report's indicators (including any
+  // currently corroborated one without a normalized value) and every matched counterpart.
+  const recalc = new Set<string>(own.map((m) => m.id));
+  const corroborated = await admin
+    .from("indicators")
+    .select("id")
+    .eq("report_id", reportId)
+    .eq("corroboration_level", "corroborated");
+  if (corroborated.error) throw new MatchingQueryError(`corroborated listing failed: ${corroborated.error.message}`);
+  for (const row of (corroborated.data ?? []) as { id: string }[]) recalc.add(row.id);
+
+  const finish = async () => {
+    const c = await recalculateCorroboration(admin, recalc);
+    summary.corroborationChecked = c.checked;
+    summary.corroborationErrors = c.errors;
+    summary.errors += c.errors;
+    return summary;
+  };
+  if (own.length === 0) return finish();
 
   const candidates = await loadCandidates(admin, reportId, own, summary);
   const proposals = proposeMatches(own, candidates);
@@ -214,8 +238,10 @@ export async function runMatching(admin: SupabaseClient, reportId: string): Prom
     else if (status === "conflict") summary.conflicts++;
     else if (status === "rejected") summary.rejected++;
     else summary.errors++;
+    recalc.add(proposal.a.id);
+    recalc.add(proposal.b.id);
   }
-  return summary;
+  return finish();
 }
 
 export interface MatchingOutcome {
@@ -304,6 +330,7 @@ export async function reevaluateIndicatorRelationships(
     corroborationRecheck: 0,
     errors: 0,
   };
+  const recalc = new Set<string>();
   try {
     // The id is interpolated into a PostgREST filter: accept canonical UUIDs only.
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(indicatorId)) {
@@ -316,6 +343,13 @@ export async function reevaluateIndicatorRelationships(
       .limit(MATCHING_LIMITS.relationshipsPerIndicator);
     if (error) throw new MatchingQueryError(`relationship listing failed: ${error.message}`);
     const relationships = (data ?? []) as RelationshipRow[];
+    // Task 8: the indicator and every counterpart get their corroboration recalculated
+    // afterwards, so stale or invalid relationships stop supporting corroboration.
+    recalc.add(indicatorId);
+    for (const rel of relationships) {
+      recalc.add(rel.indicator_a_id);
+      recalc.add(rel.indicator_b_id);
+    }
 
     for (const rel of relationships) {
       summary.checked++;
@@ -366,5 +400,6 @@ export async function reevaluateIndicatorRelationships(
     });
     summary.errors++;
   }
+  if (recalc.size > 0) summary.errors += (await recalculateCorroboration(admin, recalc)).errors;
   return summary;
 }
