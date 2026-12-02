@@ -15,12 +15,20 @@ export default async function Home() {
         <p className="mt-2 max-w-prose text-sm text-slate-400">
           You are signed in as an authorized analyst.
         </p>
-        <Link
-          href="/reports/new"
-          className="mt-6 inline-flex rounded-md bg-cyan-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-cyan-400"
-        >
-          Submit a scam report
-        </Link>
+        <div className="mt-6 flex flex-wrap gap-3">
+          <Link
+            href="/dashboard"
+            className="inline-flex rounded-md bg-cyan-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-cyan-400"
+          >
+            Open the dashboard
+          </Link>
+          <Link
+            href="/reports/new"
+            className="inline-flex rounded-md border border-slate-700 px-4 py-2 text-sm text-slate-200 hover:bg-slate-800"
+          >
+            Submit a scam report
+          </Link>
+        </div>
         <p className="mt-8 text-xs text-slate-500">
           Findings are investigative leads, not legal determinations.
         </p>

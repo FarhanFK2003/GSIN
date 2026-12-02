@@ -172,12 +172,12 @@ Tasks are ordered so each step wires into the previous one: the database schema 
   - Run seed, sign in, view graph, click exact and similarity edges, inspect evidence; ensure the full chain works in one session. Ensure all tests pass, ask the user if questions arise.
   - _Requirements: 5.1, 5.3_
 
-- [ ] 13. Investigation Dashboard (secondary)
-  - [ ] 13.1 Build dashboard views
+- [x] 13. Investigation Dashboard (secondary)
+  - [x] 13.1 Build dashboard views
     - `/dashboard`: report list, recent relationships, indicators grouped by corroboration level, with links into graph and report pages
     - _Requirements: 7.1_
 
-  - [ ] 13.2 Implement report selection flow
+  - [x] 13.2 Implement report selection flow
     - UI to select a set of related reports and trigger investigation report generation
     - _Requirements: 7.2_
 
