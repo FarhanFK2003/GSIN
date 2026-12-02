@@ -113,7 +113,7 @@ describe("runReportExtraction", () => {
     const provider = fakeProvider();
     const outcome = await runReportExtraction(admin.client, REPORT, { getProvider: () => ({ ok: true, provider }), now: () => 0 });
 
-    expect(outcome).toEqual({ status: "succeeded", indicatorsAdded: 2, manualIndicatorsAdded: 2, evidenceWithoutText: 0 });
+    expect(outcome).toEqual({ status: "succeeded", indicatorsAdded: 2, manualIndicatorsAdded: 2, evidenceWithoutText: 0, matchingStatus: "succeeded" });
     expect(provider.extractIndicators).toHaveBeenCalledWith({
       reportId: REPORT,
       reportText: "NovaTrade Capital\n\nCaller pushed an app.",
@@ -141,7 +141,7 @@ describe("runReportExtraction", () => {
     expect(outcome).toMatchObject({ status: "failed", manualIndicatorsAdded: 2, error: "EXTRACTION_MODEL is not configured — set it to enable AI extraction." });
     expect(admin.rpcCalls("record_report_manual_indicators")).toEqual([{ p_report_id: REPORT }]);
     expect(admin.rpcCalls("record_ai_indicators")).toEqual([]);
-    const status = admin.calls.find((c) => c.kind === "update" && c.name === "scam_reports")!.args as { values: Record<string, unknown> };
+    const status = admin.calls.find((c) => c.kind === "update" && c.name === "scam_reports" && "extraction_status" in (c.args as { values: object }).values)!.args as { values: Record<string, unknown> };
     expect(status.values).toMatchObject({ extraction_status: "failed", extraction_error: "EXTRACTION_MODEL is not configured — set it to enable AI extraction." });
   });
 
@@ -244,5 +244,29 @@ describe("runReportExtraction — normalization (Task 6)", () => {
     });
     expect(outcome.status).toBe("failed");
     expect(admin.rpcCalls("apply_indicator_normalization")).toHaveLength(1);
+  });
+});
+
+describe("matching after extraction (Task 7)", () => {
+  it("runs matching after normalization on success and on failure; a matching failure never changes the extraction result", async () => {
+    const order: string[] = [];
+    const runMatching = vi.fn(async () => {
+      order.push("match");
+      return { status: "failed" as const, error: "x" };
+    });
+    const ok = scenario([textRow]);
+    const okOutcome = await runReportExtraction(ok.admin.client, REPORT, { getProvider: () => ({ ok: true, provider: fakeProvider() }), now: () => 0, runMatching });
+    expect(okOutcome).toMatchObject({ status: "succeeded", matchingStatus: "failed" });
+    const calls = ok.admin.calls.map((c) => (c.kind === "rpc" ? c.name : c.kind));
+    expect(calls).toContain("record_ai_indicators");
+
+    const failed = scenario([textRow]);
+    const failedOutcome = await runReportExtraction(failed.admin.client, REPORT, {
+      getProvider: () => ({ ok: false, error: "EXTRACTION_MODEL is not configured — set it to enable AI extraction." }),
+      runMatching,
+    });
+    expect(failedOutcome).toMatchObject({ status: "failed", matchingStatus: "failed" });
+    expect(runMatching).toHaveBeenCalledTimes(2);
+    expect(runMatching).toHaveBeenCalledWith(failed.admin.client, REPORT);
   });
 });

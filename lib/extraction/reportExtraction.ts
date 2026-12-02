@@ -15,6 +15,7 @@
 // stays saved with extraction_status = 'failed' and a safe error message (Requirement 2.5).
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { runMatchingAndRecordStatus, type MatchingOutcome } from "@/lib/matching/matchingEngine";
 import { normalizePendingIndicators } from "@/lib/normalization/normalizationService";
 import { recoverTextExtraction, type ExtractionStatus } from "@/lib/storage/storageService";
 import { getExtractionProvider, toImageTextExtractor, type ProviderResult } from "./providerFactory";
@@ -27,6 +28,8 @@ export interface ReportExtractionOutcome {
   manualIndicatorsAdded: number;
   /** Evidence files whose text is still unavailable (e.g. image transcription pending). */
   evidenceWithoutText: number;
+  /** Task 7: matching outcome (runs after normalization; never affects the report). */
+  matchingStatus?: MatchingOutcome["status"];
 }
 
 export interface ReportExtractionDeps {
@@ -34,6 +37,8 @@ export interface ReportExtractionDeps {
   now?: () => number;
   /** Time allowed for completing missing evidence text before the indicator call. */
   evidenceBudgetMs?: number;
+  /** Matching step (Task 7); injectable for tests. */
+  runMatching?: (admin: SupabaseClient, reportId: string) => Promise<MatchingOutcome>;
 }
 
 interface EvidenceRow {
@@ -68,6 +73,7 @@ export async function runReportExtraction(
 ): Promise<ReportExtractionOutcome> {
   const getProvider = deps.getProvider ?? getExtractionProvider;
   const now = deps.now ?? Date.now;
+  const match = deps.runMatching ?? runMatchingAndRecordStatus;
   const outcome: ReportExtractionOutcome = {
     status: "failed",
     indicatorsAdded: 0,
@@ -86,8 +92,10 @@ export async function runReportExtraction(
   async function fail(error: string): Promise<ReportExtractionOutcome> {
     // Indicators recorded before the failure (e.g. report-form values) are still normalized.
     await normalizePendingIndicators(admin, reportId);
+    // ...and matched (Task 7); a matching failure is recorded separately, never here.
+    const matching = await match(admin, reportId);
     await setStatus("failed", error.slice(0, 500));
-    return { ...outcome, status: "failed", error };
+    return { ...outcome, status: "failed", error, matchingStatus: matching.status };
   }
 
   // 1. Manual values from the report form (independent of AI configuration).
@@ -176,6 +184,8 @@ export async function runReportExtraction(
   outcome.indicatorsAdded = Number(recorded.data ?? 0);
   // 6. Normalize everything still pending (new AI + manual indicators; idempotent, Task 6).
   await normalizePendingIndicators(admin, reportId);
+  // 7. Match against all other reports (Task 7; idempotent, never throws).
+  const matching = await match(admin, reportId);
   await setStatus("succeeded", null);
-  return { ...outcome, status: "succeeded" };
+  return { ...outcome, status: "succeeded", matchingStatus: matching.status };
 }

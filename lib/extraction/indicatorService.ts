@@ -4,6 +4,7 @@
 import "server-only";
 import { z } from "zod";
 import { ForbiddenError, UnauthorizedError, withAuthorizedAdmin } from "@/lib/supabase/requireAnalyst";
+import { reevaluateIndicatorRelationships, runMatchingAndRecordStatus } from "@/lib/matching/matchingEngine";
 import { normalizeIndicatorById } from "@/lib/normalization/normalizationService";
 import { readExtractionConfig } from "./config";
 import { runReportExtraction, type ReportExtractionOutcome } from "./reportExtraction";
@@ -29,7 +30,7 @@ export const manualIndicatorSchema = z.object({
   evidenceFileId: z.string().uuid().nullable(),
 });
 
-async function isReportOwner(
+export async function isReportOwner(
   supabase: Parameters<Parameters<typeof withAuthorizedAdmin>[0]>[0]["supabase"],
   reportId: string,
   userId: string,
@@ -38,7 +39,7 @@ async function isReportOwner(
   return data?.analyst_id === userId;
 }
 
-function mapError(error: unknown, forbidden: string, fallback: string): { ok: false; error: string } {
+export function mapError(error: unknown, forbidden: string, fallback: string): { ok: false; error: string } {
   if (error instanceof UnauthorizedError) return { ok: false, error: SESSION_EXPIRED };
   if (error instanceof ForbiddenError) return { ok: false, error: forbidden };
   console.error("indicator operation failed", { error: error instanceof Error ? error.message : String(error) });
@@ -128,7 +129,11 @@ export async function addManualIndicatorAsReportOwner(
         const created = data as { status: "created" | "duplicate"; indicator_id?: string };
         // Normalize the new indicator right away (Task 6); failures leave it pending for
         // the next extraction run, which normalizes all pending indicators.
-        if (created.status === "created" && created.indicator_id) await normalizeIndicatorById(admin, created.indicator_id);
+        if (created.status === "created" && created.indicator_id) {
+          await normalizeIndicatorById(admin, created.indicator_id, user.id);
+          // Task 7: match the report again (idempotent; failures only set matching_status).
+          await runMatchingAndRecordStatus(admin, input.reportId);
+        }
         return { ok: true as const, data: { status: created.status } };
       },
     );
@@ -159,7 +164,18 @@ export async function editIndicatorAsReportOwner(
         }
         const edited = data as { status: "updated" | "unchanged" };
         // Re-normalize the corrected value (edit_indicator reset it to pending).
-        if (edited.status === "updated") await normalizeIndicatorById(admin, indicatorId);
+        if (edited.status === "updated") {
+          const normalized = await normalizeIndicatorById(admin, indicatorId, user.id);
+          // Task 7.2: edit_indicator cleared normalized_value. If normalization did not apply
+          // a new value (error / stale), re-evaluate anyway so relationships referencing the
+          // corrected indicator never stay presented as valid ("normalized"/"flagged" already
+          // re-evaluated inside normalizeIndicatorById).
+          if (normalized !== "normalized" && normalized !== "flagged") {
+            await reevaluateIndicatorRelationships(admin, indicatorId, user.id);
+          }
+          const { data: owner } = await admin.from("indicators").select("report_id").eq("id", indicatorId).maybeSingle();
+          if (owner?.report_id) await runMatchingAndRecordStatus(admin, owner.report_id as string);
+        }
         return { ok: true as const, data: { status: edited.status } };
       },
     );

@@ -108,17 +108,17 @@ Tasks are ordered so each step wires into the previous one: the database schema 
     - **Property 1: Normalization Idempotence** — **Validates: Requirements 3.3**
     - **Property 2: Phone E.164 Round Trip** — **Validates: Requirements 3.3**
 
-- [ ] 7. Matching engine
-  - [ ] 7.1 Implement `runMatching` with exact_match and similarity_lead
+- [x] 7. Matching engine
+  - [x] 7.1 Implement `runMatching` with exact_match and similarity_lead
     - Compare new report's normalized indicators against all existing reports; exact_match for identical normalized values; similarity_lead for URL pairs differing only in TLD/subdomain (similarity score in (0,1)); unparseable/flagged phones excluded; record all relationship provenance (type, shared indicators + source reports, normalization rule or similarity algorithm, timestamp, initial review status); no relationship for unconnected reports; idempotent via unique-pair index
     - _Requirements: 3.1, 3.2, 3.4, 3.5, 3.6_
 
-  - [ ] 7.2 Implement indicator-ownership validation and retry matching
+  - [x] 7.2 Implement indicator-ownership validation and retry matching
     - Before each INSERT, SELECT both indicators' `report_id` and validate membership; discard and log invalid pairs; wrap in-request after submission; `Retry Matching` action re-invoking `runMatching`
     - Relationship revalidation: when an indicator's `normalized_value` changes (5.3 correction path), re-evaluate all existing relationships involving it; relationships that no longer satisfy their matching rule are moved to a review state / invalidated and never presented as valid exact-match intelligence; relationship rows are never deleted or rewritten and each state change is recorded in `analyst_audit_log`; re-running matching afterwards must not create duplicates (design: "Relationship revalidation after indicator correction")
     - _Requirements: 3.2, 14.1_
 
-  - [ ]* 7.3 Write unit and property tests for matching
+  - [x]* 7.3 Write unit and property tests for matching
     - Test exact/similarity detection with mocked normalizer output, symmetry, ownership validation
     - **Property 3: Matching Correctness** — **Validates: Requirements 3.1, 3.2, 3.5**
     - **Property 4: Match Type Assignment** — **Validates: Requirements 3.6**

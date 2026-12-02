@@ -5,13 +5,14 @@
 //
 // TASK 7.2 INTEGRATION POINT (relationship re-evaluation; design "Relationship revalidation
 // after indicator correction"): whenever applyOne() returns "normalized" or "flagged", the
-// indicator's normalized_value may have changed. Task 7.2 must re-evaluate every existing
-// relationship referencing that indicator at exactly that point (in both
-// normalizePendingIndicators and normalizeIndicatorById). Task 6 deliberately performs no
-// matching or relationship changes; no relationships exist before Task 7.
+// indicator's normalized_value may have changed, so every existing relationship referencing
+// it is re-evaluated right there (reevaluateIndicatorRelationships — both
+// normalizePendingIndicators and normalizeIndicatorById go through applyOne). Re-evaluation
+// never throws and never alters the indicator itself.
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { INDICATOR_TYPES, type IndicatorType } from "@/lib/extraction/types";
+import { reevaluateIndicatorRelationships } from "@/lib/matching/matchingEngine";
 import { normalizeIndicatorDetailed } from "./normalizeIndicator";
 
 export type ApplyStatus = "normalized" | "flagged" | "unchanged" | "stale" | "skipped" | "not_found" | "error";
@@ -34,7 +35,7 @@ function isIndicatorType(value: string): value is IndicatorType {
   return (INDICATOR_TYPES as readonly string[]).includes(value);
 }
 
-async function applyOne(admin: SupabaseClient, row: IndicatorRow): Promise<ApplyStatus> {
+async function applyOne(admin: SupabaseClient, row: IndicatorRow, actorId: string | null): Promise<ApplyStatus> {
   if (!isIndicatorType(row.indicator_type)) return "error";
   const outcome = normalizeIndicatorDetailed(row.indicator_type, row.raw_value);
   const { data, error } = await admin.rpc("apply_indicator_normalization", {
@@ -47,7 +48,11 @@ async function applyOne(admin: SupabaseClient, row: IndicatorRow): Promise<Apply
     console.error("indicator normalization failed", { indicatorId: row.id, error: error?.message });
     return "error";
   }
-  return (data as { status: ApplyStatus }).status;
+  const status = (data as { status: ApplyStatus }).status;
+  if (status === "normalized" || status === "flagged") {
+    await reevaluateIndicatorRelationships(admin, row.id, actorId);
+  }
+  return status;
 }
 
 function tally(summary: NormalizationSummary, status: ApplyStatus) {
@@ -77,12 +82,19 @@ export async function normalizePendingIndicators(
     summary.errors++;
     return summary;
   }
-  for (const row of (data ?? []) as IndicatorRow[]) tally(summary, await applyOne(admin, row));
+  for (const row of (data ?? []) as IndicatorRow[]) tally(summary, await applyOne(admin, row, null));
   return summary;
 }
 
-/** Normalizes one indicator (after manual entry or an Analyst correction). */
-export async function normalizeIndicatorById(admin: SupabaseClient, indicatorId: string): Promise<ApplyStatus> {
+/**
+ * Normalizes one indicator (after manual entry or an Analyst correction). `actorId` is the
+ * Analyst credited in the audit log for resulting relationship state changes.
+ */
+export async function normalizeIndicatorById(
+  admin: SupabaseClient,
+  indicatorId: string,
+  actorId: string | null = null,
+): Promise<ApplyStatus> {
   const { data, error } = await admin
     .from("indicators")
     .select("id, indicator_type, raw_value")
@@ -93,5 +105,5 @@ export async function normalizeIndicatorById(admin: SupabaseClient, indicatorId:
     return "error";
   }
   if (!data) return "not_found";
-  return applyOne(admin, data as IndicatorRow);
+  return applyOne(admin, data as IndicatorRow, actorId);
 }

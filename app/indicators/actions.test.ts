@@ -341,3 +341,76 @@ describe("normalization after manual entry and correction (Task 6)", () => {
     expect(state.admin.rpcCalls("apply_indicator_normalization")).toEqual([]);
   });
 });
+
+describe("matching and relationship re-evaluation after manual entry and correction (Task 7)", () => {
+  const REL = "e7000000-0000-4000-8000-0000000000e7";
+  const PEER = "f7000000-0000-4000-8000-0000000000f7";
+
+  function correctionAdmin(applyStatus: string) {
+    return fakeAdmin({
+      rpc: {
+        edit_indicator: () => ({ data: { status: "updated" } }),
+        apply_indicator_normalization: () => ({ data: { status: applyStatus } }),
+        reevaluate_relationship: () => ({ data: { status: "needs_review" } }),
+      },
+      select: (table, q) => {
+        if (table === "relationships") {
+          return { data: [{ id: REL, indicator_a_id: PEER, indicator_b_id: INDICATOR, relationship_type: "exact_match", similarity_algorithm: null }] };
+        }
+        if (q.columns === "id, normalized_value") {
+          return { data: [{ id: PEER, normalized_value: "https://novatrade.com/" }, { id: INDICATOR, normalized_value: "https://corrected.example/" }] };
+        }
+        if (q.columns === "report_id") return { data: { report_id: REPORT } };
+        if (q.filters.some(([op]) => op === "not.is")) return { data: [] }; // matching: no normalized indicators
+        return { data: { id: INDICATOR, indicator_type: "url", raw_value: "https://corrected.example" } };
+      },
+    });
+  }
+
+  it("a correction re-evaluates the indicator's relationships (audited as the Analyst), then re-runs matching", async () => {
+    state.admin = correctionAdmin("normalized");
+    expect(await editIndicator(INDICATOR, "https://corrected.example")).toEqual({ ok: true, status: "updated" });
+    expect(state.admin.rpcCalls("reevaluate_relationship")).toEqual([
+      { p_relationship_id: REL, p_value_a: "https://novatrade.com/", p_value_b: "https://corrected.example/", p_lead_similar: false, p_actor: OWNER },
+    ]);
+    const kinds = state.admin.calls.map((c) => (c.kind === "rpc" ? c.name : `${c.kind}:${c.name}`));
+    expect(kinds.indexOf("reevaluate_relationship")).toBeGreaterThan(kinds.indexOf("apply_indicator_normalization"));
+    expect(state.admin.updates.at(-1)!.values).toMatchObject({ matching_status: "succeeded" });
+  });
+
+  it("re-evaluates even when normalization did not apply (error / stale), so stale matches never stay valid", async () => {
+    state.admin = correctionAdmin("stale");
+    await editIndicator(INDICATOR, "https://corrected.example");
+    expect(state.admin.rpcCalls("reevaluate_relationship")).toHaveLength(1);
+  });
+
+  it("re-evaluates once when normalization applied (no duplicate pass)", async () => {
+    state.admin = correctionAdmin("flagged");
+    await editIndicator(INDICATOR, "https://corrected.example");
+    expect(state.admin.rpcCalls("reevaluate_relationship")).toHaveLength(1);
+  });
+
+  it("an unchanged correction touches no relationships", async () => {
+    state.admin = fakeAdmin({ rpc: { edit_indicator: () => ({ data: { status: "unchanged" } }) } });
+    await editIndicator(INDICATOR, "https://x.example");
+    expect(state.admin.calls.filter((c) => c.kind === "rpc" && c.name !== "edit_indicator")).toEqual([]);
+    expect(state.admin.updates).toEqual([]);
+  });
+
+  it("a new manual indicator triggers matching for its report", async () => {
+    state.admin = fakeAdmin({
+      rpc: {
+        add_manual_indicator: () => ({ data: { status: "created", indicator_id: INDICATOR } }),
+        apply_indicator_normalization: () => ({ data: { status: "normalized" } }),
+      },
+      select: (table, q) =>
+        table === "relationships" || q.filters.some(([op]) => op === "not.is")
+          ? { data: [] }
+          : { data: { id: INDICATOR, indicator_type: "url", raw_value: "https://x.example" } },
+    });
+    await addManualIndicator({ reportId: REPORT, type: "url", value: "https://x.example" });
+    const matchingListing = state.admin.calls.find((c) => c.kind === "select" && (c.args as { filters: unknown[] }).filters.some((f) => (f as unknown[])[0] === "not.is"));
+    expect(matchingListing!.args).toMatchObject({ filters: [["eq", "report_id", REPORT], ["not.is", "normalized_value", null]] });
+    expect(state.admin.updates.at(-1)).toMatchObject({ id: REPORT, values: { matching_status: "succeeded" } });
+  });
+});

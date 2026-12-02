@@ -7,6 +7,7 @@ import { MAX_EVIDENCE_FILES_PER_REPORT } from "@/lib/storage/fileValidation";
 import { requireAnalystForPage } from "@/lib/supabase/requireAnalyst";
 import { AddEvidence } from "./add-evidence";
 import { IndicatorPanel, type IndicatorRow } from "./indicator-panel";
+import { RelationshipPanel, type RelationshipRow } from "./relationship-panel";
 import { RetryExtractionButton } from "./retry-extraction-button";
 
 export const metadata: Metadata = { title: "Report — GSIN" };
@@ -58,11 +59,11 @@ export default async function ReportPage({ params }: { params: Promise<{ id: str
   if (!z.string().uuid().safeParse(id).success) notFound();
 
   // RLS-scoped reads as the signed-in Analyst.
-  const [{ data: report }, { data: evidence }, { data: indicators }] = await Promise.all([
+  const [{ data: report }, { data: evidence }, { data: indicators }, { data: relationships }] = await Promise.all([
     supabase
       .from("scam_reports")
       .select(
-        "id, analyst_id, title, description, status, manual_urls, manual_phones, created_at, extraction_status, extraction_error, extraction_updated_at",
+        "id, analyst_id, title, description, status, manual_urls, manual_phones, created_at, extraction_status, extraction_error, extraction_updated_at, matching_status, matching_error",
       )
       .eq("id", id)
       .maybeSingle(),
@@ -81,6 +82,15 @@ export default async function ReportPage({ params }: { params: Promise<{ id: str
       .eq("report_id", id)
       .order("indicator_type", { ascending: true })
       .order("created_at", { ascending: true }),
+    // id is a validated UUID (checked above), so it is safe in the filter string.
+    supabase
+      .from("relationships")
+      .select(
+        "id, report_a_id, report_b_id, relationship_type, shared_normalized_value, similarity_score, normalization_rule, similarity_algorithm, discovery_timestamp, review_status",
+      )
+      .or(`report_a_id.eq.${id},report_b_id.eq.${id}`)
+      .order("discovery_timestamp", { ascending: false })
+      .limit(200),
   ]);
 
   if (!report) notFound();
@@ -184,6 +194,14 @@ export default async function ReportPage({ params }: { params: Promise<{ id: str
           extractionUpdatedAt={report.extraction_updated_at}
           indicators={(indicators ?? []) as IndicatorRow[]}
           evidence={evidenceRows.map((row) => ({ id: row.id, name: row.file_name }))}
+        />
+
+        <RelationshipPanel
+          reportId={report.id}
+          isOwner={report.analyst_id === user.id}
+          matchingStatus={report.matching_status}
+          matchingError={report.matching_error}
+          relationships={(relationships ?? []) as RelationshipRow[]}
         />
       </main>
     </div>

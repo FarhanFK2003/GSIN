@@ -75,7 +75,11 @@ const U = "99999999-9999-4999-8999-999999999999";
 const R = "c4000000-0000-4000-8000-0000000000c4";
 const HASH = "a".repeat(64);
 
+const R7 = "c7000000-0000-4000-8000-0000000000c7";
 const cleanup = `
+  delete from public.relationships where report_a_id in ('${R}', '${R7}') or report_b_id in ('${R}', '${R7}');
+  delete from public.indicators where report_id = '${R7}';
+  delete from public.scam_reports where id = '${R7}';
   delete from public.evidence_upload_reservations where report_id = '${R}';
   delete from public.indicators where report_id = '${R}';
   delete from storage.objects where name like '${R}/%';
@@ -83,6 +87,21 @@ const cleanup = `
   delete from public.scam_reports where id = '${R}';`;
 // The fixture user is kept between races: analyst_audit_log is append-only and references
 // it once a race performs an audited action (e.g. edit_indicator).
+
+// Two reports by the fixture analyst, each with the same normalized URL.
+async function matchFixture() {
+  await setup();
+  await sqlOk(`insert into public.scam_reports (id, analyst_id, title, description) values ('${R7}', '${U}', 'Race 2', 'Race 2');`);
+  const add = async (report) => {
+    const id = await sqlOk(
+      `select public.add_manual_indicator('${report}', '${U}', 'url', 'https://novatrade.com/') ->> 'indicator_id';`,
+    );
+    await sqlOk(`select public.apply_indicator_normalization('${id}', 'https://novatrade.com/', 'https://novatrade.com/', 'url_canonicalization_v1');`);
+    return id;
+  };
+  return { x: await add(R), y: await add(R7) };
+}
+
 
 async function setup(existingEvidence = 0) {
   await sqlOk(cleanup);
@@ -324,6 +343,55 @@ const races = {
       ["stale apply waited for the correction's lock", b.ms >= 700],
       ["stale apply was rejected", b.stdout === "stale"],
       ["corrected indicator left pending (not flagged by the stale result)", row === "<null>|pending_normalization|reviewed"],
+    ];
+  },
+
+  async "concurrent recording of the same pair creates exactly one relationship"() {
+    const { x, y } = await matchFixture();
+    const call = `select public.record_relationship('${x}', '${R}', '${y}', '${R7}', 'exact_match', 1.0, null) ->> 'status'`;
+    const a = sql(`begin; ${call}; select pg_sleep(1.5); commit;`);
+    await sleep(400);
+    const b = await timed(sql(`${call};`));
+    const ra = await a;
+    const count = await sqlOk(`select count(*) from public.relationships where indicator_a_id = '${x}' and indicator_b_id = '${y}';`);
+    return [
+      ["first session created the relationship", ra.code === 0 && ra.stdout.split("\n")[0] === "created"],
+      ["second session waited, then reported it as existing (no error)", b.code === 0 && b.stdout === "exists" && b.ms >= 700],
+      ["exactly one row", count === "1"],
+    ];
+  },
+
+  async "a correction in flight blocks recording; the pair is then rejected, never stored on the stale value"() {
+    const { x, y } = await matchFixture();
+    const a = sql(`begin; select public.edit_indicator('${y}', '${U}', 'https://other.example/'); select pg_sleep(1.5); commit;`);
+    await sleep(400);
+    const b = await timed(
+      sql(`select public.record_relationship('${x}', '${R}', '${y}', '${R7}', 'exact_match', 1.0, null) ->> 'reason';`),
+    );
+    await a;
+    const count = await sqlOk(`select count(*) from public.relationships where indicator_b_id = '${y}';`);
+    return [
+      ["recording waited for the correction's lock", b.ms >= 700],
+      ["recording rejected (value no longer normalized)", b.stdout === "not_normalized"],
+      ["no relationship stored", count === "0"],
+    ];
+  },
+
+  async "re-evaluation racing a correction never confirms a relationship on the old value"() {
+    const { x, y } = await matchFixture();
+    const rel = (await sqlOk(`select public.record_relationship('${x}', '${R}', '${y}', '${R7}', 'exact_match', 1.0, null) ->> 'relationship_id';`));
+    // Session B evaluated the old (still committed) values; the correction is in flight.
+    const a = sql(`begin; select public.edit_indicator('${y}', '${U}', 'https://other.example/'); select pg_sleep(1.5); commit;`);
+    await sleep(400);
+    const b = await timed(
+      sql(`select public.reevaluate_relationship('${rel}', 'https://novatrade.com/', 'https://novatrade.com/', false, null) ->> 'status';`),
+    );
+    await a;
+    const again = await sqlOk(`select public.reevaluate_relationship('${rel}', 'https://novatrade.com/', null, false, null) ->> 'status';`);
+    return [
+      ["re-evaluation waited for the correction's lock", b.ms >= 700],
+      ["re-evaluation reported the concurrent change instead of 'unchanged'", b.stdout === "changed"],
+      ["re-evaluating the current values moves it to needs_review", again === "needs_review"],
     ];
   },
 

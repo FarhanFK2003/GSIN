@@ -100,3 +100,40 @@ describe("normalizeIndicatorById", () => {
     expect(admin.rpcCalls("apply_indicator_normalization")).toEqual([]);
   });
 });
+
+describe("relationship re-evaluation hook (Task 7.2)", () => {
+  const ID = "c6000000-0000-4000-8000-0000000000c6";
+  const REL = "d6000000-0000-4000-8000-0000000000d6";
+  const PEER = "e6000000-0000-4000-8000-0000000000e6";
+
+  function hooked(applyStatus: string) {
+    return fakeAdmin({
+      select: (table, q) => {
+        if (table === "relationships") return { data: [{ id: REL, indicator_a_id: PEER, indicator_b_id: ID, relationship_type: "exact_match", similarity_algorithm: null }] };
+        if (q.columns === "id, normalized_value") return { data: [{ id: PEER, normalized_value: "+12025550147" }, { id: ID, normalized_value: "+12025550148" }] };
+        return { data: [{ id: ID, indicator_type: "phone_number", raw_value: "+1 202 555 0148" }] };
+      },
+      rpc: {
+        apply_indicator_normalization: () => ({ data: { status: applyStatus } }),
+        reevaluate_relationship: () => ({ data: { status: "needs_review" } }),
+      },
+    });
+  }
+
+  it.each(["normalized", "flagged"])("re-evaluates the indicator's relationships when the result is %s", async (status) => {
+    const admin = hooked(status);
+    await normalizeIndicatorById(admin.client, ID, "aaaaaaaa-0000-4000-8000-00000000000a");
+    expect(admin.rpcCalls("reevaluate_relationship")).toEqual([
+      { p_relationship_id: REL, p_value_a: "+12025550147", p_value_b: "+12025550148", p_lead_similar: false, p_actor: "aaaaaaaa-0000-4000-8000-00000000000a" },
+    ]);
+    const pending = hooked(status);
+    await normalizePendingIndicators(pending.client, REPORT);
+    expect(pending.rpcCalls("reevaluate_relationship")[0]).toMatchObject({ p_actor: null });
+  });
+
+  it.each(["unchanged", "stale", "skipped"])("does not re-evaluate when the result is %s", async (status) => {
+    const admin = hooked(status);
+    await normalizeIndicatorById(admin.client, ID);
+    expect(admin.rpcCalls("reevaluate_relationship")).toEqual([]);
+  });
+});

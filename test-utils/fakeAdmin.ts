@@ -115,6 +115,22 @@ export function fakeAdmin(options: FakeAdminOptions = {}) {
             query.filters.push(["lt", column, value]);
             return builder;
           },
+          neq(column: string, value: unknown) {
+            query.filters.push(["neq", column, value]);
+            return builder;
+          },
+          like(column: string, value: unknown) {
+            query.filters.push(["like", column, value]);
+            return builder;
+          },
+          not(column: string, operator: string, value: unknown) {
+            query.filters.push([`not.${operator}`, column, value]);
+            return builder;
+          },
+          or(expression: string) {
+            query.filters.push(["or", "", expression]);
+            return builder;
+          },
           order() {
             return builder;
           },
