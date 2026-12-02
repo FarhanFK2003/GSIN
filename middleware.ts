@@ -2,21 +2,35 @@
 // unauthenticated visitors to the sign-in page (design: "Supabase SSR Integration").
 import { createServerClient, type CookieOptions } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
-import { getSupabasePublicEnv } from "@/lib/supabase/env";
+import { isAuthPath, signInPathFor } from "@/lib/auth/redirect";
+import { readSupabasePublicEnv, SUPABASE_NOT_CONFIGURED_MESSAGE } from "@/lib/supabase/env";
 
 type CookieToSet = { name: string; value: string; options: CookieOptions };
 
-const SIGN_IN_PATH = "/auth/sign-in";
+let warnedNotConfigured = false;
 
-function isAuthRoute(pathname: string): boolean {
-  return pathname === "/auth" || pathname.startsWith("/auth/");
+function redirectToSignIn(request: NextRequest): NextResponse {
+  const { pathname, search } = request.nextUrl;
+  return NextResponse.redirect(new URL(signInPathFor(`${pathname}${search}`), request.url));
 }
 
 export async function middleware(request: NextRequest) {
-  const { url, anonKey } = getSupabasePublicEnv();
+  const isAuthRoute = isAuthPath(request.nextUrl.pathname);
+  const env = readSupabasePublicEnv();
+
+  // Missing configuration fails closed: protected pages are never served, while the
+  // auth pages still render and explain the problem instead of returning a 500.
+  if (!env) {
+    if (!warnedNotConfigured) {
+      console.error(SUPABASE_NOT_CONFIGURED_MESSAGE);
+      warnedNotConfigured = true;
+    }
+    return isAuthRoute ? NextResponse.next({ request }) : redirectToSignIn(request);
+  }
+
   let response = NextResponse.next({ request });
 
-  const supabase = createServerClient(url, anonKey, {
+  const supabase = createServerClient(env.url, env.anonKey, {
     cookies: {
       getAll() {
         return request.cookies.getAll();
@@ -37,8 +51,8 @@ export async function middleware(request: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser();
 
-  if (!user && !isAuthRoute(request.nextUrl.pathname)) {
-    const redirect = NextResponse.redirect(new URL(SIGN_IN_PATH, request.url));
+  if (!user && !isAuthRoute) {
+    const redirect = redirectToSignIn(request);
     // Carry over any cookies Supabase set (e.g. clearing an expired session).
     response.cookies.getAll().forEach((cookie) => redirect.cookies.set(cookie));
     return redirect;

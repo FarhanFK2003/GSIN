@@ -8,7 +8,11 @@
 // Supabase Auth instead of trusting the cookie-cached session.
 import "server-only";
 import type { User } from "@supabase/supabase-js";
+import { redirect } from "next/navigation";
+import { connection } from "next/server";
+import { signInPathFor } from "@/lib/auth/redirect";
 import { createSupabaseAdminClient } from "./admin";
+import { readSupabasePublicEnv } from "./env";
 import { createSupabaseServerClient } from "./server";
 
 export class UnauthorizedError extends Error {
@@ -48,6 +52,28 @@ export async function requireAnalyst(): Promise<AnalystContext> {
   }
 
   return { user, supabase };
+}
+
+/**
+ * Page guard for Server Components that render protected data. Middleware already
+ * redirects unauthenticated visitors, but a page must not rely on the matcher alone
+ * (design: Design Limitation 7). Redirects to sign-in instead of throwing.
+ */
+export async function requireAnalystForPage(currentPath: string): Promise<AnalystContext> {
+  // Opt into per-request rendering before any branch: otherwise a build without Supabase
+  // env would prerender the page as a static redirect served to everyone.
+  await connection();
+  if (!readSupabasePublicEnv()) {
+    redirect(signInPathFor(currentPath));
+  }
+  try {
+    return await requireAnalyst();
+  } catch (error) {
+    if (error instanceof UnauthorizedError) {
+      redirect(signInPathFor(currentPath));
+    }
+    throw error;
+  }
 }
 
 /**

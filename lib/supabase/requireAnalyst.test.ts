@@ -1,7 +1,25 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // `server-only` throws outside a React Server environment; neutralize it for unit tests.
 vi.mock("server-only", () => ({}));
+
+class RedirectSignal extends Error {
+  constructor(public readonly url: string) {
+    super(`redirect:${url}`);
+  }
+}
+vi.mock("next/navigation", () => ({
+  redirect: vi.fn((url: string) => {
+    throw new RedirectSignal(url);
+  }),
+}));
+
+// connection() needs a real Next.js request scope; record that it ran instead.
+vi.mock("next/server", () => ({
+  connection: vi.fn(async () => {
+    calls.push("connection");
+  }),
+}));
 
 const calls: string[] = [];
 const getUser = vi.fn();
@@ -20,8 +38,13 @@ vi.mock("./admin", () => ({
   }),
 }));
 
-const { requireAnalyst, withAuthorizedAdmin, UnauthorizedError, ForbiddenError } =
-  await import("./requireAnalyst");
+const {
+  requireAnalyst,
+  requireAnalystForPage,
+  withAuthorizedAdmin,
+  UnauthorizedError,
+  ForbiddenError,
+} = await import("./requireAnalyst");
 const { createSupabaseAdminClient } = await import("./admin");
 
 const analyst = { id: "analyst-1", email: "analyst@example.test" };
@@ -94,5 +117,47 @@ describe("withAuthorizedAdmin", () => {
     );
     expect(createSupabaseAdminClient).not.toHaveBeenCalled();
     expect(operation).not.toHaveBeenCalled();
+  });
+});
+
+describe("requireAnalystForPage", () => {
+  beforeEach(() => {
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "https://example.supabase.co");
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_ANON_KEY", "anon-key");
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  async function redirectOf(promise: Promise<unknown>): Promise<string> {
+    try {
+      await promise;
+    } catch (error) {
+      if (error instanceof RedirectSignal) return error.url;
+      throw error;
+    }
+    throw new Error("expected a redirect");
+  }
+
+  it("opts into dynamic rendering first, then verifies the analyst via getUser()", async () => {
+    const ctx = await requireAnalystForPage("/graph");
+    expect(ctx.user).toEqual(analyst);
+    expect(calls).toEqual(["connection", "ssr-client", "getUser"]);
+  });
+
+  it("redirects unauthenticated visitors to sign-in with a return path", async () => {
+    getUser.mockResolvedValueOnce({ data: { user: null }, error: null });
+    expect(await redirectOf(requireAnalystForPage("/graph"))).toBe("/auth/sign-in?next=%2Fgraph");
+  });
+
+  it("redirects (fails closed) when Supabase is not configured", async () => {
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "");
+    expect(await redirectOf(requireAnalystForPage("/"))).toBe("/auth/sign-in");
+    expect(calls).toEqual(["connection"]);
+  });
+
+  it("does not swallow unexpected errors", async () => {
+    getUser.mockRejectedValueOnce(new Error("boom"));
+    await expect(requireAnalystForPage("/")).rejects.toThrow("boom");
   });
 });
