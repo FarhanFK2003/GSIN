@@ -168,7 +168,9 @@ describe("finalizeEvidenceUpload (phase B)", () => {
     expect(admin.rpcCalls("finalize_evidence_upload")).toEqual([
       { p_reservation_id: UPLOAD, p_lease_id: LEASE, p_content_hash: sha256Hex(BYTES), p_size_bytes: 21, p_mime_type: "text/plain" },
     ]);
-    expect(admin.updates).toEqual([{ id: "ev-1", values: { extraction_status: "succeeded", extraction_error: null } }]);
+    expect(admin.updates).toEqual([
+      { id: "ev-1", values: { extraction_status: "succeeded", extraction_error: null, extracted_text: "Telegram @NovaTrade\n!" } },
+    ]);
   });
 
   it.each([
@@ -233,7 +235,9 @@ describe("finalizeEvidenceUpload (phase B)", () => {
     });
     expect(await finalizeEvidenceUpload(admin.client, UPLOAD, ANALYST)).toEqual({ ok: true, evidenceFileId: "ev-committed" });
     expect(admin.storageCalls("remove").map((c) => c.bucket)).toEqual([QUARANTINE_BUCKET]); // evidence kept
-    expect(admin.updates).toEqual([{ id: "ev-committed", values: { extraction_status: "succeeded", extraction_error: null } }]);
+    expect(admin.updates).toEqual([
+      { id: "ev-committed", values: { extraction_status: "succeeded", extraction_error: null, extracted_text: "Telegram @NovaTrade\n!" } },
+    ]);
   });
 
   it("deletes nothing when the reject call itself fails (cleanup job decides later)", async () => {
@@ -246,7 +250,7 @@ describe("finalizeEvidenceUpload (phase B)", () => {
     const pdf = text("%PDF-1.4\ngarbage");
     const admin = scenario({ bytes: pdf, claim: () => claimed({ declared_mime: "application/pdf", original_filename: "s.pdf", claimed_size: pdf.length }) });
     expect(await finalizeEvidenceUpload(admin.client, UPLOAD, ANALYST)).toEqual({ ok: true, evidenceFileId: "ev-1" });
-    expect(admin.updates[0].values).toEqual({ extraction_status: "failed", extraction_error: "The PDF could not be read." });
+    expect(admin.updates[0].values).toEqual({ extraction_status: "failed", extraction_error: "The PDF could not be read.", extracted_text: null });
   });
 
   it("leaves accepted images pending for the Task 5 image extractor", async () => {
@@ -284,7 +288,7 @@ describe("text-extraction recovery", () => {
     const admin = fakeAdmin();
     expect(await recordTextExtraction(admin.client, "ev-1", text("hello"), "text/plain")).toBe("succeeded");
     expect(admin.calls[0].args).toEqual({
-      values: { extraction_status: "succeeded", extraction_error: null },
+      values: { extraction_status: "succeeded", extraction_error: null, extracted_text: "hello" },
       id: "ev-1",
       filters: [["id", "ev-1"], ["extraction_status", "pending"]],
     });
@@ -311,7 +315,7 @@ describe("text-extraction recovery", () => {
     const admin = fakeAdmin(opts);
     const row = { id: "ev-3", storage_path: PATH, mime_type: "text/plain", content_hash: sha256Hex(text("original")) };
     expect(await recoverTextExtraction(admin.client, row)).toBe("failed");
-    expect(admin.updates).toEqual([{ id: "ev-3", values: { extraction_status: "failed", extraction_error: message } }]);
+    expect(admin.updates).toEqual([{ id: "ev-3", values: { extraction_status: "failed", extraction_error: message, extracted_text: null } }]);
   });
 
   it("leaves the row pending on a transient download error", async () => {
@@ -333,5 +337,35 @@ describe("text-extraction recovery", () => {
       ],
       limit: 5,
     });
+  });
+});
+
+describe("finalization with the Task 5 image extractor", () => {
+  it("transcribes an accepted image once and stores the derived text", async () => {
+    const admin = fakeAdmin({
+      rpc: {
+        claim_evidence_upload: () => ({
+          data: {
+            outcome: "claimed",
+            lease_id: LEASE,
+            report_id: REPORT,
+            upload_path: `${REPORT}/img.png`,
+            original_filename: "shot.png",
+            declared_mime: "image/png",
+            claimed_size: PNG.length,
+          },
+        }),
+        finalize_evidence_upload: () => ({ data: { evidence_file_id: "ev-img" } }),
+      },
+      download: () => PNG,
+    });
+    const extractTextFromImage = vi.fn(async () => "Telegram @NovaTradeCapital");
+    const result = await finalizeEvidenceUpload(admin.client, UPLOAD, ANALYST, { imageExtractor: { extractTextFromImage } });
+
+    expect(result).toEqual({ ok: true, evidenceFileId: "ev-img" });
+    expect(extractTextFromImage).toHaveBeenCalledTimes(1);
+    expect(admin.updates).toEqual([
+      { id: "ev-img", values: { extraction_status: "succeeded", extraction_error: null, extracted_text: "Telegram @NovaTradeCapital" } },
+    ]);
   });
 });

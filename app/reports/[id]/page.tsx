@@ -6,6 +6,7 @@ import { EvidenceViewer } from "@/app/_components/evidence-viewer";
 import { MAX_EVIDENCE_FILES_PER_REPORT } from "@/lib/storage/fileValidation";
 import { requireAnalystForPage } from "@/lib/supabase/requireAnalyst";
 import { AddEvidence } from "./add-evidence";
+import { IndicatorPanel, type IndicatorRow } from "./indicator-panel";
 import { RetryExtractionButton } from "./retry-extraction-button";
 
 export const metadata: Metadata = { title: "Report — GSIN" };
@@ -57,10 +58,12 @@ export default async function ReportPage({ params }: { params: Promise<{ id: str
   if (!z.string().uuid().safeParse(id).success) notFound();
 
   // RLS-scoped reads as the signed-in Analyst.
-  const [{ data: report }, { data: evidence }] = await Promise.all([
+  const [{ data: report }, { data: evidence }, { data: indicators }] = await Promise.all([
     supabase
       .from("scam_reports")
-      .select("id, analyst_id, title, description, status, manual_urls, manual_phones, created_at")
+      .select(
+        "id, analyst_id, title, description, status, manual_urls, manual_phones, created_at, extraction_status, extraction_error, extraction_updated_at",
+      )
       .eq("id", id)
       .maybeSingle(),
     supabase
@@ -70,6 +73,14 @@ export default async function ReportPage({ params }: { params: Promise<{ id: str
       )
       .eq("report_id", id)
       .order("uploaded_at", { ascending: true }),
+    supabase
+      .from("indicators")
+      .select(
+        "id, indicator_type, raw_value, original_extraction_value, normalized_value, normalization_rule, extraction_method, extraction_model_id, extraction_timestamp, review_status, corroboration_level, confidence_score, evidence_file_id",
+      )
+      .eq("report_id", id)
+      .order("indicator_type", { ascending: true })
+      .order("created_at", { ascending: true }),
   ]);
 
   if (!report) notFound();
@@ -164,6 +175,16 @@ export default async function ReportPage({ params }: { params: Promise<{ id: str
             </div>
           ) : null}
         </section>
+
+        <IndicatorPanel
+          reportId={report.id}
+          isOwner={report.analyst_id === user.id}
+          extractionStatus={report.extraction_status}
+          extractionError={report.extraction_error}
+          extractionUpdatedAt={report.extraction_updated_at}
+          indicators={(indicators ?? []) as IndicatorRow[]}
+          evidence={evidenceRows.map((row) => ({ id: row.id, name: row.file_name }))}
+        />
       </main>
     </div>
   );

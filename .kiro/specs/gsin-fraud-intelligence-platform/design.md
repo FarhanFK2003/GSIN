@@ -344,6 +344,33 @@ interface SummaryProvider {
 
 The concrete implementation (e.g., `OpenAIExtractionProvider`) is selected by `EXTRACTION_PROVIDER` in a factory (`lib/extraction/providerFactory.ts`); switching providers requires no changes outside the factory.
 
+### AI Indicator Extraction (Task 5)
+
+**Configuration (lazy, no fallbacks).** `readExtractionConfig` reads `EXTRACTION_PROVIDER` (currently `openai` only; other values return "not supported"), `EXTRACTION_MODEL` (no default — a missing model is a configuration error, never a silent fallback), `AI_API_KEY` (server-only) and optional `AI_API_BASE_URL` (https; defaults to the provider's public endpoint). It runs when the provider is created and again on every provider call. Missing configuration produces a descriptive message (e.g. "EXTRACTION_MODEL is not configured — set it to enable AI extraction") recorded on the report; the application, evidence upload and manual indicator entry keep working.
+
+**Provider calls.** `OpenAIExtractionProvider` calls the Chat Completions HTTP API with `fetch` (no SDK), a hard timeout (30 s; 20 s for image transcription inside the report-level run) and never throws: failures are returned as `{ success: false, kind, error }` with safe messages (no provider bodies or keys). `extractIndicators` uses strict JSON-schema structured output whose `source` enum lists only the sources actually sent (`report`, `evidence_<n>`). `extractTextFromImage` sends the image as a base64 data URL to the vision-capable model (VLM transcription, not OCR). Source text is untrusted; the prompts say so.
+
+**Validation before persistence.** The response is validated again locally (`lib/extraction/indicatorValidation.ts`): exact schema (no extra keys), the five types, confidence in [0, 1], at most 200 indicators, known source ids, non-blank values without control characters, and **grounding** — a value must literally appear (case/whitespace-insensitive; leading `@` / URL scheme tolerated) in the source it cites, otherwise it is dropped. Confidence is extraction certainty only; it is never presented as evidence of fraud.
+
+**Evidence text.** Derived text is stored in `evidence_files.extracted_text` (≤ 50,000 characters): TXT/CSV/PDF during finalization as before, and images transcribed once during finalization when AI is configured. The report-level run completes any missing text within a 20-second budget (pending files, failed image transcriptions, and evidence accepted before `extracted_text` existed), re-reading the verified copy from the `evidence` bucket and checking its SHA-256 first.
+
+**Report-level run** (`lib/extraction/reportExtraction.ts`; owner-only via `extractReportIndicators` Server Action and `POST /api/extract/retry/[reportId]`): (1) `record_report_manual_indicators` converts the report's manual URLs/phones into `manual_entry` indicators of the author; (2) configuration check; (3) evidence text completion; (4) one `extractIndicators` call over report title + description and stored evidence texts; (5) `record_ai_indicators`; (6) `scam_reports.extraction_status` = `succeeded` or `failed` with a safe `extraction_error` (Requirement 2.5). Failures never delete or alter stored data. The client starts the run after report submission / Add evidence; the report page offers Run/Retry. The retry route requires a same-origin `Origin` header (route handlers have no built-in CSRF protection) before `getUser()` + report-owner authorization.
+
+**Persistence and idempotency.** All indicator writes go through service-role-only `SECURITY DEFINER` functions that re-check report ownership in the same transaction:
+
+| Function | Purpose |
+|---|---|
+| `record_ai_indicators(report, model, rows)` | AI indicators: `extraction_method` = `extraction_model_id` = the model id, `original_extraction_value` = raw value, `normalization_rule = 'pending_normalization'`, `normalized_value` NULL, `corroboration_level = 'unverified'`, `review_status` = `flagged` iff confidence < 0.5 (Property 11). Atomic per batch |
+| `record_report_manual_indicators(report)` | Report-form URLs/phones → `manual_entry` indicators (author, report submission time) |
+| `add_manual_indicator(report, analyst, type, value, evidence?)` | Analyst manual entry (Requirement 2.8); audited (`add_manual_indicator`) |
+| `edit_indicator(indicator, analyst, value)` | Correction (Requirement 2.6): new `raw_value`, original retained (immutable), normalization reset to pending, `review_status = 'reviewed'`; audited with before/after state. Relationship re-evaluation is wired in Task 7.2 |
+
+A unique index on `(report_id, coalesce(evidence_file_id, <nil uuid>), indicator_type, original_extraction_value)` for all non-seed indicators makes every insert `ON CONFLICT DO NOTHING`: retries, concurrent runs, model changes and AI copies of manually entered values never create duplicates.
+
+**Rate limiting.** Paid AI extraction runs (the Server Action and the retry endpoint share one entry point) are limited server-side to **3 per report per 10 minutes** and **20 per analyst per hour**. `consume_ai_extraction_quota` (service-role-only, `SECURITY DEFINER`) runs after `getUser()` and the report-owner check: it re-checks ownership, locks the report row (`FOR NO KEY UPDATE`) and then a per-analyst transaction advisory lock — always in that order, so concurrent requests cannot both take the last slot and cannot deadlock — counts recent runs in `ai_extraction_requests` (RLS on, no grants; operational data, pruned per analyst after a day) and records the run only when allowed. Refusals return a friendly message with a retry time (HTTP 429 + `Retry-After` from the retry endpoint); refused requests are not recorded. Quota is consumed only when AI is configured, and a failed quota check fails closed (no paid call). Image transcription during evidence finalization is bounded by the ten-file limit instead.
+
+**Pending normalization.** Until the Task 6 normalizer runs, `normalized_value` is NULL with `normalization_rule = 'pending_normalization'` (allowed by `indicators_unnormalized_must_be_flagged_or_pending`; `indicators_pending_normalization_has_no_value` forbids a value with that rule). NULL values never match (partial index, relationship consistency trigger).
+
 ### Evidence Processing Pipeline
 
 Per-type processing before indicator extraction:
@@ -711,7 +738,7 @@ CREATE TABLE indicators (
   evidence_file_id          uuid REFERENCES evidence_files(id),
   indicator_type            indicator_type_enum NOT NULL,
   raw_value                 text NOT NULL,
-  normalized_value          text,           -- NULL when normalization fails (unparseable); row must be 'flagged'
+  normalized_value          text,           -- NULL when unparseable ('flagged') or while normalization is pending (normalization_rule = 'pending_normalization')
   normalization_rule        text NOT NULL,  -- rule applied, or attempted when normalization failed
   extraction_method         text NOT NULL,  -- AI model ID or 'manual_entry'
   extraction_model_id       text,           -- NULL for manual entry
@@ -1186,7 +1213,7 @@ CRON_SECRET=                      # server-only; authenticates the Vercel Cron c
 
 **Vercel deployment.** `vercel.json` schedules `GET /api/cron/evidence-cleanup` (`0 2 * * *`, the Hobby-plan maximum of once a day; use `*/15 * * * *` on Pro). Vercel sends `Authorization: Bearer $CRON_SECRET` automatically when `CRON_SECRET` is set in the project. The middleware exempts `/api/cron/*` from the session redirect; the route authenticates itself. Upload finalization runs in Server Actions with `maxDuration = 60`.
 
-> `EXTRACTION_MODEL` and `SUMMARY_MODEL` have no hard-coded fallback in source code. If unset, the application fails with a startup-time configuration error rather than silently using a stale model version.
+> `EXTRACTION_MODEL` and `SUMMARY_MODEL` have no hard-coded fallback in source code. They are validated lazily when the provider is created or invoked — never at application startup: if unset, the feature that needs them returns a descriptive configuration error rather than silently using another model, and the rest of the application (including manual indicator entry) keeps working. `EXTRACTION_PROVIDER` currently supports `openai`.
 
 ### HTTPS
 

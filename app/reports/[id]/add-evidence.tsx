@@ -5,6 +5,7 @@
 import { useRouter } from "next/navigation";
 import { useState, useTransition, type FormEvent } from "react";
 import { authorizeEvidenceUploads } from "@/app/evidence/actions";
+import { extractReportIndicators } from "@/app/indicators/actions";
 import { EvidenceFilePicker } from "@/app/_components/evidence-file-picker";
 import { Alert, SubmitButton } from "@/app/auth/_components/form-controls";
 import { manifestOf, precheckFiles } from "@/lib/evidence/clientFileCheck";
@@ -43,6 +44,8 @@ export function AddEvidence({ reportId, remainingSlots }: { reportId: string; re
       });
 
       const failed = [...authorized.fileErrors, ...outcomes.filter((o) => !o.ok).map((o) => o.error ?? "Upload failed.")];
+      // Re-run extraction so the new evidence contributes indicators (idempotent).
+      if (outcomes.some((o) => o.ok)) await extractReportIndicators(reportId).catch(() => null);
       setErrors(failed);
       setFiles([]);
       setStatuses({});

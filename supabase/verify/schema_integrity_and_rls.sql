@@ -192,7 +192,7 @@ select gsin_test.expect_error('NULL normalized_value must be flagged', $q$
                                  extraction_method, review_status)
   values ('a0000000-0000-0000-0000-00000000000a', 'phone_number', 'garbage', null,
           'phone_e164_libphonenumber_v1', 'model-x', 'pending')
-$q$, '23514', 'indicators_unnormalized_must_be_flagged');
+$q$, '23514', 'indicators_unnormalized_must_be_flagged_or_pending');
 
 select gsin_test.expect_error('blank normalized_value rejected (no empty-string pseudo-NULL)', $q$
   insert into public.indicators (report_id, indicator_type, raw_value, normalized_value, normalization_rule,
@@ -257,7 +257,7 @@ $q$, '23514', 'exact_match requires identical normalized values');
 
 select gsin_test.expect_error('flagging cannot be cleared while normalized_value is NULL', $q$
   update public.indicators set review_status = 'reviewed' where id = '1a000000-0000-0000-0000-0000000003a0'
-$q$, '23514', 'indicators_unnormalized_must_be_flagged');
+$q$, '23514', 'indicators_unnormalized_must_be_flagged_or_pending');
 
 -- ---------------------------------------------------------------------------
 -- Relationship integrity (Property 13, Requirement 3.2)

@@ -9,6 +9,7 @@ import { useRouter } from "next/navigation";
 import { useState, useTransition, type FormEvent } from "react";
 import { EvidenceFilePicker } from "@/app/_components/evidence-file-picker";
 import { Alert, SubmitButton } from "@/app/auth/_components/form-controls";
+import { extractReportIndicators } from "@/app/indicators/actions";
 import { createReport, type CreateReportField } from "@/app/reports/actions";
 import { manifestOf, precheckFiles } from "@/lib/evidence/clientFileCheck";
 import { uploadAndFinalize, type FileUploadStatus } from "@/lib/evidence/uploadClient";
@@ -31,6 +32,7 @@ function FieldError({ id, message }: { id: string; message?: string }) {
 type Phase =
   | { kind: "editing" }
   | { kind: "uploading"; reportId: string }
+  | { kind: "extracting"; reportId: string }
   | { kind: "partial"; reportId: string; errors: string[] };
 
 export function ReportForm() {
@@ -46,7 +48,7 @@ export function ReportForm() {
   const [formError, setFormError] = useState<string | null>(null);
   const [phase, setPhase] = useState<Phase>({ kind: "editing" });
   const [pending, startTransition] = useTransition();
-  const busy = pending || phase.kind === "uploading";
+  const busy = pending || phase.kind === "uploading" || phase.kind === "extracting";
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -97,6 +99,11 @@ export function ReportForm() {
         onStatus: (index, status) => setStatuses((s) => ({ ...s, [index]: status })),
       });
       const errors = [...result.fileErrors, ...outcomes.filter((o) => !o.ok).map((o) => o.error ?? "Upload failed.")];
+
+      // AI indicator extraction over the report and accepted evidence. Failures are recorded
+      // on the report (with a retry button there) and never block the submission.
+      setPhase({ kind: "extracting", reportId });
+      await extractReportIndicators(reportId).catch(() => null);
 
       if (errors.length === 0) {
         router.push(`/reports/${reportId}`);
@@ -230,7 +237,9 @@ export function ReportForm() {
         <SubmitButton
           pending={busy}
           label="Submit report"
-          pendingLabel={phase.kind === "uploading" ? "Uploading evidence…" : "Submitting…"}
+          pendingLabel={
+            phase.kind === "uploading" ? "Uploading evidence…" : phase.kind === "extracting" ? "Extracting indicators…" : "Submitting…"
+          }
         />
       </div>
     </form>

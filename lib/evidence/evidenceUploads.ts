@@ -4,6 +4,7 @@
 import "server-only";
 import { z } from "zod";
 import type { FinalizeUploadResult, EvidenceManifest, UploadGrant } from "@/lib/evidence/uploadTypes";
+import { getExtractionProvider, toImageTextExtractor } from "@/lib/extraction/providerFactory";
 import { MAX_EVIDENCE_FILES_PER_REPORT, validateEvidenceManifest } from "@/lib/storage/fileValidation";
 import {
   authorizeEvidenceUploads,
@@ -76,9 +77,14 @@ export async function finalizeUploadAsAnalyst(uploadId: string): Promise<Finaliz
   try {
     // Ownership of the reservation is enforced atomically by claim_evidence_upload with
     // the getUser() id; no user-key read of reservations exists to pre-check it.
+    // Images are transcribed once, here, when the AI provider is configured (Task 5); the
+    // text is stored and reused by indicator extraction. Without configuration they stay
+    // 'pending' and the report-level extraction run (or its retry) transcribes them later.
+    const provider = getExtractionProvider();
+    const options = provider.ok ? { imageExtractor: toImageTextExtractor(provider.provider) } : {};
     return await withAuthorizedAdmin(
       () => true,
-      (admin, { user }) => finalizeEvidenceUpload(admin, uploadId, user.id),
+      (admin, { user }) => finalizeEvidenceUpload(admin, uploadId, user.id, options),
     );
   } catch (error) {
     if (error instanceof UnauthorizedError) return { ok: false, retryable: false, error: SESSION_EXPIRED };

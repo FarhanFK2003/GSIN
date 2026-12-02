@@ -77,6 +77,7 @@ const HASH = "a".repeat(64);
 
 const cleanup = `
   delete from public.evidence_upload_reservations where report_id = '${R}';
+  delete from public.indicators where report_id = '${R}';
   delete from storage.objects where name like '${R}/%';
   delete from public.evidence_files where report_id = '${R}';
   delete from public.scam_reports where id = '${R}';
@@ -243,6 +244,62 @@ const races = {
       ["listed once expired (it can never be finalized)", afterExpiry === "1"],
       ["late finalize refused", lateFinalize.code !== 0 && /evidence_upload_not_processing/.test(lateFinalize.stderr)],
     ];
+  },
+
+  async "two concurrent extraction runs record each AI indicator once"() {
+    await setup();
+    const rows = JSON.stringify([
+      { type: "url", value: "https://novatrade-capital.com/invest", confidence: 0.9, evidence_file_id: null },
+      { type: "company_identity", value: "NovaTrade Capital LLC", confidence: 0.4, evidence_file_id: null },
+    ]);
+    const record = `select public.record_ai_indicators('${R}', 'race-model', '${rows}')`;
+    const a = sql(`begin; ${record}; select pg_sleep(1.5); commit;`);
+    await sleep(400);
+    const b = await timed(sql(`${record};`));
+    const ra = await a;
+    const count = await sqlOk(`select count(*) from public.indicators where report_id = '${R}';`);
+    return [
+      ["first run inserted both", ra.code === 0 && ra.stdout.split("\n")[0] === "2"],
+      ["second run waited, then inserted nothing", b.code === 0 && b.stdout === "0" && b.ms >= 700],
+      ["exactly two indicators stored", count === "2"],
+    ];
+  },
+
+  async "two concurrent extraction requests cannot both take the last rate-limit slot"() {
+    await setup();
+    const consume = `select public.consume_ai_extraction_quota('${R}', '${U}') ->> 'allowed'`;
+    await sqlOk(`${consume}; ${consume};`); // 2 of 3 per-report slots used
+    const a = sql(`begin; ${consume}; select pg_sleep(1.5); commit;`);
+    await sleep(400);
+    const b = await timed(sql(`${consume};`));
+    const ra = await a;
+    const recorded = await sqlOk(`select count(*) from public.ai_extraction_requests where report_id = '${R}';`);
+    return [
+      ["first session took the last slot", ra.code === 0 && ra.stdout.split("\n")[0] === "true"],
+      ["second session waited, then was refused", b.stdout === "false" && b.ms >= 700],
+      ["exactly three runs recorded", recorded === "3"],
+    ];
+  },
+
+  async "per-analyst limit holds under concurrent requests on different reports"() {
+    await setup();
+    const R2 = "d5000000-0000-4000-8000-0000000000d5";
+    await sqlOk(`insert into public.scam_reports (id, analyst_id, title, description) values ('${R2}', '${U}', 'Second', 'Second');`);
+    try {
+      // Analyst limit 2 for this check: one run already used on R.
+      const consume = (report) => `select public.consume_ai_extraction_quota('${report}', '${U}', 3, 600, 2, 3600) ->> 'allowed'`;
+      await sqlOk(`${consume(R)};`);
+      const a = sql(`begin; ${consume(R)}; select pg_sleep(1.5); commit;`);
+      await sleep(400);
+      const b = await timed(sql(`${consume(R2)};`));
+      const ra = await a;
+      return [
+        ["session on report A allowed", ra.code === 0 && ra.stdout.split("\n")[0] === "true"],
+        ["session on report B waited on the analyst lock, then was refused", b.stdout === "false" && b.ms >= 700],
+      ];
+    } finally {
+      await sql(`delete from public.scam_reports where id = '${R2}';`);
+    }
   },
 
   async "cleanup listing during and after finalization never lists the evidence"() {

@@ -223,7 +223,7 @@ describe("runEvidenceCleanup — text-extraction recovery", () => {
     expect(select.filters).toContainEqual(["lt", "uploaded_at", "2026-12-02T11:50:00.000Z"]); // 10-minute grace
     const update = admin.calls.find((c) => c.kind === "update")!.args as Record<string, unknown>;
     expect(update).toEqual({
-      values: { extraction_status: "succeeded", extraction_error: null },
+      values: { extraction_status: "succeeded", extraction_error: null, extracted_text: "Telegram @NovaTradeCapital" },
       id: "ok",
       filters: [["id", "ok"], ["extraction_status", "pending"]], // idempotent conditional update
     });

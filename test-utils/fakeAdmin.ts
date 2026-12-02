@@ -85,6 +85,10 @@ export function fakeAdmin(options: FakeAdminOptions = {}) {
             filters.push([column, value]);
             return builder;
           },
+          in(column: string, value: unknown) {
+            filters.push([`${column} in`, value]);
+            return builder;
+          },
           then<R>(resolve: (v: { error: { message: string } | null }) => R) {
             const id = filters.find(([c]) => c === "id")?.[1] as string;
             calls.push({ kind: "update", name: table, args: { values, id, filters: [...filters] } });
@@ -117,6 +121,12 @@ export function fakeAdmin(options: FakeAdminOptions = {}) {
           limit(n: number) {
             query.limit = n;
             return builder;
+          },
+          async maybeSingle() {
+            calls.push({ kind: "select", name: table, args: { ...query, single: true } });
+            const result = options.select?.(table, query) ?? { data: null };
+            const data = Array.isArray(result.data) ? (result.data[0] ?? null) : (result.data ?? null);
+            return { data, error: result.error ?? null };
           },
           then<R>(resolve: (v: { data: unknown; error: { message: string } | null }) => R) {
             calls.push({ kind: "select", name: table, args: query });

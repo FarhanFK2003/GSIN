@@ -268,12 +268,18 @@ export async function finalizeEvidenceUpload(
 /** Text-extraction routes that Task 4 can complete without an AI provider. */
 export const RECOVERABLE_EXTRACTION_PATHS = ["direct_text", "pdf_text_layer"] as const;
 
+/** Upper bound for stored derived text (matches evidence_files_extracted_text_max). */
+export const MAX_EXTRACTED_TEXT_CHARS = 50_000;
+
+export type ExtractionStatus = "pending" | "succeeded" | "failed";
+
 /**
- * Runs the (unchanged) extraction pipeline and records the outcome on the evidence row.
- * Idempotent: only a row still in 'pending' is updated, so repeated or concurrent runs
- * (finalization, lost-response recovery, cron, Analyst retry) cannot flip a recorded
- * result. Only the mutable extraction columns change; provenance columns never do.
- * Images stay 'pending' until the Task 5 image extractor is configured.
+ * Runs the (unchanged) extraction pipeline and records the outcome — status, error and the
+ * derived text (Task 5: reused by indicator extraction and its retries) — on the evidence
+ * row. Idempotent: only a row whose status is still in `allowFrom` (default: 'pending') is
+ * updated, so repeated or concurrent runs (finalization, lost-response recovery, cron,
+ * Analyst retry) cannot flip a recorded result. Only mutable extraction columns change;
+ * provenance columns never do. Images stay 'pending' without an image extractor.
  */
 export async function recordTextExtraction(
   admin: SupabaseClient,
@@ -281,17 +287,21 @@ export async function recordTextExtraction(
   bytes: Uint8Array,
   mimeType: string,
   options: { imageExtractor?: ImageTextExtractor } = {},
+  allowFrom: ExtractionStatus[] = ["pending"],
 ): Promise<"succeeded" | "failed" | "pending" | "error"> {
   const extraction = await extractEvidenceText({ bytes, mimeType }, options);
   if (extraction.status === "pending") return "pending";
-  const { error } = await admin
+  const update = admin
     .from("evidence_files")
     .update({
       extraction_status: extraction.status,
       extraction_error: extraction.status === "failed" ? extraction.error : null,
+      extracted_text: extraction.status === "succeeded" ? extraction.text.slice(0, MAX_EXTRACTED_TEXT_CHARS) : null,
     })
-    .eq("id", evidenceFileId)
-    .eq("extraction_status", "pending");
+    .eq("id", evidenceFileId);
+  const { error } = await (allowFrom.length === 1
+    ? update.eq("extraction_status", allowFrom[0])
+    : update.in("extraction_status", allowFrom));
   if (error) {
     console.error("evidence extraction status update failed", { error: error.message });
     return "error";
@@ -318,13 +328,17 @@ const MISSING_OBJECT = /not.?found|no such|does not exist/i;
 export async function recoverTextExtraction(
   admin: SupabaseClient,
   row: PendingExtractionRow,
+  options: { imageExtractor?: ImageTextExtractor } = {},
+  allowFrom: ExtractionStatus[] = ["pending"],
 ): Promise<"succeeded" | "failed" | "pending" | "error"> {
   const markFailed = async (message: string) => {
-    const { error } = await admin
+    const update = admin
       .from("evidence_files")
-      .update({ extraction_status: "failed", extraction_error: message })
-      .eq("id", row.id)
-      .eq("extraction_status", "pending");
+      .update({ extraction_status: "failed", extraction_error: message, extracted_text: null })
+      .eq("id", row.id);
+    const { error } = await (allowFrom.length === 1
+      ? update.eq("extraction_status", allowFrom[0])
+      : update.in("extraction_status", allowFrom));
     return error ? "error" : "failed";
   };
 
@@ -340,7 +354,7 @@ export async function recoverTextExtraction(
     console.error("evidence integrity mismatch during extraction recovery", { evidenceFileId: row.id });
     return markFailed("The stored evidence file does not match its recorded hash.");
   }
-  return recordTextExtraction(admin, row.id, bytes, row.mime_type ?? "");
+  return recordTextExtraction(admin, row.id, bytes, row.mime_type ?? "", options, allowFrom);
 }
 
 /** Finds accepted evidence whose text extraction never completed (bounded batch). */

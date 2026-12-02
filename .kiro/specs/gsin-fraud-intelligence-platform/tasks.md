@@ -8,7 +8,7 @@ Tasks are ordered so each step wires into the previous one: the database schema 
 
 ## Tasks
 
-- [ ] 1. Set up project structure and core infrastructure
+- [x] 1. Set up project structure and core infrastructure
   - Initialize Next.js 15 App Router project with TypeScript and Tailwind CSS 4
   - Install dependencies per the design's version matrix (`@supabase/ssr`, `@supabase/supabase-js`, `cytoscape`, `libphonenumber-js`, `unpdf`, `zod`, `vitest`, `fast-check`, `@playwright/test`)
   - Create `lib/supabase/client.ts`, `lib/supabase/server.ts`, `lib/supabase/admin.ts`, and `lib/supabase/requireAnalyst.ts` (auth guard: SSR client → `getUser()` → operation authorization → admin client)
@@ -17,82 +17,83 @@ Tasks are ordered so each step wires into the previous one: the database schema 
   - Create `.env.local.example` with all required env vars; AI-specific config (`EXTRACTION_MODEL` / `SUMMARY_MODEL`, provider API keys) is NOT validated at app startup — application starts and runs without it; validation is lazy at provider initialization/invocation (see 5.1, 14.1)
   - _Requirements: 12.1, 12.2, 15.2_
 
-- [ ] 2. Database schema, migrations, and RLS
-  - [ ] 2.1 Create enum types, core tables, and indexes
+- [x] 2. Database schema, migrations, and RLS
+  - [x] 2.1 Create enum types, core tables, and indexes
     - Write Supabase migration with `indicator_type_enum`, `corroboration_level_enum`, `relationship_type_enum`
     - Create `scam_reports`, `evidence_files` (with `content_hash` + index), `indicators` (with `original_extraction_value`), `relationships`, `indicator_corroboration_evidence`, `analyst_audit_log`, `investigation_reports`, `investigation_report_sources` per the design DDL
     - Enforce relationship integrity: canonical ordering CHECK (`report_a_id < report_b_id`), no self-relationship CHECK, metadata completeness CHECK, `relationships_unique_pair` unique index
     - Add nullable unique `seed_key` column (e.g., on `scam_reports`, `evidence_files`, `indicators`, `relationships`) reserved for deterministic seed identifiers (see 11.1); unique index on it
     - _Requirements: 3.4, 14.1, 8.3_
 
-  - [ ] 2.2 Create provenance immutability trigger
+  - [x] 2.2 Create provenance immutability trigger
     - Implement `protect_indicator_provenance()` BEFORE UPDATE trigger on `indicators` rejecting changes to `original_extraction_value`, `extraction_method`, `extraction_timestamp`, `extracted_by_analyst_id`, `extraction_model_id`
     - _Requirements: 14.2, 8.1_
 
-  - [ ] 2.3 Create RLS policies
+  - [x] 2.3 Create RLS policies
     - Enable RLS on all tables with the design's policies: read-all for authenticated on reports/indicators/relationships/evidence metadata; insert-own on scam reports only; no direct insert/update/delete of evidence metadata by authenticated users — evidence metadata is created only by trusted server-side service-role workflows after validating and hashing the uploaded file; append-only audit log, read-own for authenticated, inserts only by trusted server-side service-role workflows; service-role-only writes to shared intelligence data
     - _Requirements: 15.1_
 
-  - [ ] 2.4 Verify schema integrity constraints
+  - [x] 2.4 Verify schema integrity constraints
     - Write integration tests (against local `supabase start`) asserting: duplicate relationship insert is rejected, self-relationship rejected, provenance update rejected, report deletion with active relationships blocked
     - _Requirements: 8.4, 14.1, 3.2_
     - (This sub-task covers Property 13 and provenance-immutability verification at the DB level)
+    - Status: implemented as `supabase/verify/*.sql` + `npm run test:db`; verified on a PostgreSQL 17 stand-in with a Supabase shim — re-run against `supabase start` before deployment
 
-- [ ] 3. Authentication pages and flows
-  - [ ] 3.1 Build sign-in and sign-up pages
+- [x] 3. Authentication pages and flows
+  - [x] 3.1 Build sign-in and sign-up pages
     - Create `/auth/sign-in` and `/auth/sign-up` pages using Supabase email auth via the browser client
     - _Requirements: 11.1_
 
-  - [ ] 3.2 Enforce route protection and analyst attribution
+  - [x] 3.2 Enforce route protection and analyst attribution
     - Verify middleware redirects unauthenticated visitors from all report/graph/dashboard pages; verify every Server Action calls `getUser()` and associates the acting Analyst with created records
     - _Requirements: 11.2, 11.3_
 
-- [ ] 4. Report submission and evidence pipeline
-  - [ ] 4.1 Implement `submitReport` Server Action
+- [x] 4. Report submission and evidence pipeline
+  - [x] 4.1 Implement `submitReport` Server Action
     - Validate with zod: title and description required, description non-whitespace, max 10,000 chars, null-byte strip; reject with field-identifying error on missing description; accept text-only reports
     - _Requirements: 1.1, 1.3, 1.4, 1.5_
 
-  - [ ] 4.2 Implement file validation and storage service
+  - [x] 4.2 Implement file validation and storage service
     - Create `lib/storage/storageService.ts`: magic-byte/MIME allowlist (PNG/JPEG/GIF/PDF/TXT/CSV), 10 MB and 10-file limits, SHA-256 `content_hash` computed server-side from the actual uploaded bytes, generate a UUID per file for the storage object name (`<reportId>/<uuid>.<ext>` in the private buckets), preserve the original uploaded filename as metadata on the `evidence_files` row (stored in `file_name`; never use the original filename in the storage path), per-file error retention on partial failure
     - Direct-to-Storage upload lifecycle (design: "Evidence Upload Lifecycle"): authorize → `evidence_upload_reservations` row + signed upload URL for the private `evidence-uploads` quarantine bucket → browser uploads directly → server finalization re-validates the actual bytes, copies them into the private `evidence` bucket and inserts metadata through service-role-only database functions; idempotent finalization; failed/expired uploads deleted; authenticated Vercel Cron cleanup (`/api/cron/evidence-cleanup`); no evidence bytes pass through a Vercel request body
     - _Requirements: 1.2, 15.4_
 
-  - [ ] 4.3 Implement evidence text extraction pipeline
+  - [x] 4.3 Implement evidence text extraction pipeline
     - Route per MIME: direct text for TXT/CSV, `unpdf` for PDF text layer, AI VLM (via ExtractionProvider) for images; record `extraction_path` and per-file `extraction_status`/`extraction_error`; failed file extraction never blocks report submission
     - _Requirements: 1.1, 1.2_
 
-  - [ ] 4.4 Build report submission UI
+  - [x] 4.4 Build report submission UI
     - Create `/reports/new` form: title, description, manual URLs/phones, file picker; create the report, then upload and finalize each file directly to Storage with per-file progress; display per-file errors and submission validation errors; success redirects to report detail
     - Owner-only "Add evidence" on `/reports/[id]` (same direct-upload flow, ten-file limit), so partially failed uploads can be completed
     - _Requirements: 1.1, 1.5_
 
-  - [ ] 4.5 Implement evidence inspection with signed URLs
+  - [x] 4.5 Implement evidence inspection with signed URLs
     - Create signed-URL route/Server Action issuing short-lived (60s) Supabase Storage URLs only after `getUser()` auth; build evidence viewer component used from report and graph detail panels
     - _Requirements: 1.2, 4.1, 6.2, 15.1_
 
-  - [ ]* 4.6 Write unit tests for submission validation and file validation
+  - [x]* 4.6 Write unit tests for submission validation and file validation
     - Test missing/whitespace description rejection, size/type/magic-byte rejections, hash computation
     - **Property 10: Missing Description Rejected** — **Validates: Requirements 1.5**
 
-- [ ] 5. AI extraction provider and indicator storage
-  - [ ] 5.1 Implement ExtractionProvider interface and OpenAI implementation
-    - Create `lib/extraction/providerFactory.ts` selecting provider from `EXTRACTION_PROVIDER` env; implement `OpenAIExtractionProvider` with `extractIndicators` (structured JSON response for all five indicator types) and `extractTextFromImage` (base64 VLM call); on initialization and on each invocation, check required env (`OPENAI_API_KEY`, `EXTRACTION_MODEL`) and return a descriptive configuration error (e.g., "EXTRACTION_MODEL is not configured — set it to enable AI extraction") instead of a generic failure; 30-second timeout, `{ success, error }` failure wrapping
+- [x] 5. AI extraction provider and indicator storage
+  - [x] 5.1 Implement ExtractionProvider interface and OpenAI implementation
+    - Create `lib/extraction/providerFactory.ts` selecting provider from `EXTRACTION_PROVIDER` env; implement `OpenAIExtractionProvider` with `extractIndicators` (structured JSON response for all five indicator types) and `extractTextFromImage` (base64 VLM call); on initialization and on each invocation, check required env (`AI_API_KEY`, `EXTRACTION_MODEL`) and return a descriptive configuration error (e.g., "EXTRACTION_MODEL is not configured — set it to enable AI extraction") instead of a generic failure; 30-second timeout, `{ success, error }` failure wrapping
     - _Requirements: 2.1, 2.2, 12.3_
 
-  - [ ] 5.2 Implement indicator persistence with provenance
+  - [x] 5.2 Implement indicator persistence with provenance
     - Store indicators with report/evidence references, extraction method (model id or `manual_entry`), timestamp, review status, confidence; `confidence < 0.5` → `review_status='flagged'`, `corroboration_level='unverified'`; extraction failure preserves report and sets report-level `extraction_status='failed'` with retry endpoint `/api/extract/retry/[reportId]`
     - _Requirements: 2.1, 2.3, 2.4, 2.5, 2.7, 2.8_
 
-  - [ ] 5.3 Implement manual indicator entry and edit with provenance retention
+  - [x] 5.3 Implement manual indicator entry and edit with provenance retention
     - Analyst can add indicators (`extraction_method='manual_entry'` + analyst id + timestamp) and edit proposed indicators; corrected `raw_value` stored while `original_extraction_value` preserved
     - An edit that changes `normalized_value` must trigger re-evaluation of every existing relationship involving that indicator (design: "Relationship revalidation after indicator correction"); the re-evaluation itself is implemented in 7.2 and wired into this edit path then
     - _Requirements: 2.6, 2.8_
 
-  - [ ] 5.4 Build indicator review UI
+  - [x] 5.4 Build indicator review UI
     - Create `/reports/[id]` review panel: extracted indicators with confidence badges, yellow flag for low-confidence, per-file extraction errors, retry extraction, manual entry, edit with provenance display
     - _Requirements: 2.4, 2.5, 2.6, 8.2_
 
-  - [ ]* 5.5 Write unit and property tests for extraction and indicator storage
+  - [x]* 5.5 Write unit and property tests for extraction and indicator storage
     - Test request building, response parsing, confidence thresholds with mocked AI API
     - **Property 5: Indicator Provenance Completeness** — **Validates: Requirements 2.3, 2.7, 2.8, 8.1, 14.2**
     - **Property 9: Edit Preserves Original Extraction** — **Validates: Requirements 2.6**
