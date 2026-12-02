@@ -298,3 +298,46 @@ describe("AI extraction rate limiting", () => {
     expect(await extractReportIndicators(REPORT)).toEqual({ ok: false, error: "Only the report author can run extraction." });
   });
 });
+
+describe("normalization after manual entry and correction (Task 6)", () => {
+  it("normalizes a newly added manual indicator", async () => {
+    state.admin = fakeAdmin({
+      rpc: {
+        add_manual_indicator: () => ({ data: { status: "created", indicator_id: INDICATOR } }),
+        apply_indicator_normalization: () => ({ data: { status: "normalized" } }),
+      },
+      select: () => ({ data: { id: INDICATOR, indicator_type: "phone_number", raw_value: "+1 (202) 555-0147" } }),
+    });
+    expect(await addManualIndicator({ reportId: REPORT, type: "phone_number", value: "+1 (202) 555-0147" })).toEqual({ ok: true, status: "created" });
+    expect(state.admin.rpcCalls("apply_indicator_normalization")).toEqual([
+      { p_indicator_id: INDICATOR, p_expected_raw_value: "+1 (202) 555-0147", p_normalized_value: "+12025550147", p_rule: "phone_e164_libphonenumber_v1" },
+    ]);
+  });
+
+  it("re-normalizes after a correction, against the corrected raw value", async () => {
+    state.admin = fakeAdmin({
+      rpc: {
+        edit_indicator: () => ({ data: { status: "updated" } }),
+        apply_indicator_normalization: () => ({ data: { status: "normalized" } }),
+      },
+      select: () => ({ data: { id: INDICATOR, indicator_type: "url", raw_value: "https://NovaTrade-Capital.com/invest?utm_source=x" } }),
+    });
+    expect(await editIndicator(INDICATOR, "https://NovaTrade-Capital.com/invest?utm_source=x")).toEqual({ ok: true, status: "updated" });
+    expect(state.admin.rpcCalls("apply_indicator_normalization")[0]).toMatchObject({
+      p_expected_raw_value: "https://NovaTrade-Capital.com/invest?utm_source=x",
+      p_normalized_value: "https://novatrade-capital.com/invest",
+    });
+  });
+
+  it("does not normalize when nothing changed (duplicate entry, unchanged edit)", async () => {
+    state.admin = fakeAdmin({
+      rpc: {
+        add_manual_indicator: () => ({ data: { status: "duplicate" } }),
+        edit_indicator: () => ({ data: { status: "unchanged" } }),
+      },
+    });
+    await addManualIndicator({ reportId: REPORT, type: "url", value: "https://x.example" });
+    await editIndicator(INDICATOR, "https://x.example");
+    expect(state.admin.rpcCalls("apply_indicator_normalization")).toEqual([]);
+  });
+});

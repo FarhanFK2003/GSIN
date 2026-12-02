@@ -45,9 +45,13 @@ function scenario(rows: Row[], opts: { recordError?: string; download?: Uint8Arr
       record_report_manual_indicators: () => ({ data: 2 }),
       record_ai_indicators: (args) =>
         opts.recordError ? { error: { message: opts.recordError } } : { data: (args.p_rows as unknown[]).length },
+      apply_indicator_normalization: () => ({ data: { status: "normalized" } }),
     },
     select: (table) => {
       if (table === "scam_reports") return { data: { id: REPORT, title: "NovaTrade Capital", description: "Caller pushed an app." } };
+      if (table === "indicators") {
+        return { data: [{ id: "ind-pending", indicator_type: "url", raw_value: "novatrade-capital.com/invest" }] };
+      }
       return { data: evidence.map((r) => ({ ...r })) };
     },
     download: () => opts.download ?? PNG,
@@ -214,5 +218,31 @@ describe("runReportExtraction", () => {
     await runReportExtraction(admin.client, REPORT, deps);
     const [first, second] = admin.rpcCalls("record_ai_indicators");
     expect(second).toEqual(first); // natural-key unique index makes the second call a no-op
+  });
+});
+
+describe("runReportExtraction — normalization (Task 6)", () => {
+  it("normalizes pending indicators after recording the AI results", async () => {
+    const { admin } = scenario([textRow]);
+    await runReportExtraction(admin.client, REPORT, { getProvider: () => ({ ok: true, provider: fakeProvider() }) });
+    const order = admin.calls.filter((c) => c.kind === "rpc").map((c) => c.name);
+    expect(order.indexOf("apply_indicator_normalization")).toBeGreaterThan(order.indexOf("record_ai_indicators"));
+    expect(admin.rpcCalls("apply_indicator_normalization")).toEqual([
+      {
+        p_indicator_id: "ind-pending",
+        p_expected_raw_value: "novatrade-capital.com/invest",
+        p_normalized_value: "https://novatrade-capital.com/invest",
+        p_rule: "url_canonicalization_v1",
+      },
+    ]);
+  });
+
+  it("still normalizes the report-form indicators when AI is not configured", async () => {
+    const { admin } = scenario([textRow]);
+    const outcome = await runReportExtraction(admin.client, REPORT, {
+      getProvider: () => ({ ok: false, error: "EXTRACTION_MODEL is not configured — set it to enable AI extraction." }),
+    });
+    expect(outcome.status).toBe("failed");
+    expect(admin.rpcCalls("apply_indicator_normalization")).toHaveLength(1);
   });
 });

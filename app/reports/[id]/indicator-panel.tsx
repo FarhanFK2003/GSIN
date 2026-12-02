@@ -19,13 +19,13 @@ export interface IndicatorRow {
   evidence_file_id: string | null;
 }
 
-function ConfidenceBadge({ score, flagged }: { score: number | null; flagged: boolean }) {
+function ConfidenceBadge({ score }: { score: number | null }) {
   if (score === null) return null;
   const pct = `${Math.round(score * 100)}%`;
-  if (flagged || score < 0.5) {
+  if (score < 0.5) {
     return (
       <span className="rounded bg-amber-500/20 px-2 py-0.5 text-xs text-amber-300" title="Low AI confidence — review required">
-        ⚑ Low confidence {pct}
+        Low confidence {pct}
       </span>
     );
   }
@@ -91,7 +91,7 @@ export function IndicatorPanel({
 
       <p className="mt-2 text-xs text-slate-500">
         Indicators are investigative leads. AI confidence reflects extraction certainty only — it is not evidence of fraud.
-        Values await normalization before they can be compared across reports.
+        Normalized values are what later cross-report comparison uses; a valid phone format does not prove a number is in use.
       </p>
 
       {indicators.length === 0 ? (
@@ -118,14 +118,30 @@ export function IndicatorPanel({
                         Originally extracted: <span className="font-mono">{row.original_extraction_value}</span>
                       </p>
                     ) : null}
+                    {row.normalized_value !== null ? (
+                      <p className="mt-1 break-all text-xs text-slate-400">
+                        Normalized: <span className="font-mono text-slate-200">{row.normalized_value}</span>{" "}
+                        <span className="text-slate-500">({row.normalization_rule})</span>
+                      </p>
+                    ) : row.normalization_rule === "pending_normalization" ? (
+                      <p className="mt-1 text-xs text-slate-500">Normalization pending.</p>
+                    ) : (
+                      <p className="mt-1 text-xs text-amber-300">
+                        Could not be normalized ({row.normalization_rule}) — excluded from cross-report comparison.
+                      </p>
+                    )}
                   </div>
-                  <ConfidenceBadge score={row.confidence_score} flagged={flagged} />
+                  <span className="flex flex-wrap gap-2">
+                    {flagged ? (
+                      <span className="rounded bg-amber-500/20 px-2 py-0.5 text-xs text-amber-300">⚑ Flagged for review</span>
+                    ) : null}
+                    <ConfidenceBadge score={row.confidence_score} />
+                  </span>
                 </div>
                 <p className="mt-2 text-xs text-slate-500">
                   Source: {source} · {methodLabel(row)} ·{" "}
                   {new Date(row.extraction_timestamp).toLocaleString("en-US", { timeZone: "UTC" })} UTC · Review: {row.review_status} ·
                   Corroboration: {row.corroboration_level}
-                  {row.normalization_rule === "pending_normalization" ? " · Normalization pending" : ""}
                 </p>
                 {isOwner && row.extraction_method !== "seed_script" ? (
                   <div className="mt-2">

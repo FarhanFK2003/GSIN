@@ -15,6 +15,7 @@
 // stays saved with extraction_status = 'failed' and a safe error message (Requirement 2.5).
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { normalizePendingIndicators } from "@/lib/normalization/normalizationService";
 import { recoverTextExtraction, type ExtractionStatus } from "@/lib/storage/storageService";
 import { getExtractionProvider, toImageTextExtractor, type ProviderResult } from "./providerFactory";
 import type { EvidenceText } from "./types";
@@ -83,6 +84,8 @@ export async function runReportExtraction(
   }
 
   async function fail(error: string): Promise<ReportExtractionOutcome> {
+    // Indicators recorded before the failure (e.g. report-form values) are still normalized.
+    await normalizePendingIndicators(admin, reportId);
     await setStatus("failed", error.slice(0, 500));
     return { ...outcome, status: "failed", error };
   }
@@ -171,6 +174,8 @@ export async function runReportExtraction(
   }
 
   outcome.indicatorsAdded = Number(recorded.data ?? 0);
+  // 6. Normalize everything still pending (new AI + manual indicators; idempotent, Task 6).
+  await normalizePendingIndicators(admin, reportId);
   await setStatus("succeeded", null);
   return { ...outcome, status: "succeeded" };
 }

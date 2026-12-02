@@ -80,8 +80,9 @@ const cleanup = `
   delete from public.indicators where report_id = '${R}';
   delete from storage.objects where name like '${R}/%';
   delete from public.evidence_files where report_id = '${R}';
-  delete from public.scam_reports where id = '${R}';
-  delete from auth.users where id = '${U}';`;
+  delete from public.scam_reports where id = '${R}';`;
+// The fixture user is kept between races: analyst_audit_log is append-only and references
+// it once a race performs an audited action (e.g. edit_indicator).
 
 async function setup(existingEvidence = 0) {
   await sqlOk(cleanup);
@@ -92,7 +93,7 @@ async function setup(existingEvidence = 0) {
        values ('${R}', 'e${i}.txt', '${R}/existing-${i}.txt', 'text/plain', 1, lpad(to_hex(${i + 1}), 64, '0'), 'direct_text');`,
   ).join("\n");
   await sqlOk(`
-    insert into auth.users (id, email) values ('${U}', 'race@example.test');
+    insert into auth.users (id, email) values ('${U}', 'race@example.test') on conflict (id) do nothing;
     insert into public.scam_reports (id, analyst_id, title, description) values ('${R}', '${U}', 'Race', 'Race');
     ${evidence}`);
 }
@@ -300,6 +301,30 @@ const races = {
     } finally {
       await sql(`delete from public.scam_reports where id = '${R2}';`);
     }
+  },
+
+  async "a normalization computed before a concurrent correction is rejected as stale"() {
+    await setup();
+    await sqlOk(
+      `select public.record_ai_indicators('${R}', 'race-model', '[{"type":"phone_number","value":"+1 555 0147","confidence":0.9,"evidence_file_id":null}]');`,
+    );
+    const id = await sqlOk(`select id from public.indicators where report_id = '${R}';`);
+    // Session A: the Analyst's correction holds the row; session B applies a result
+    // computed from the old raw value meanwhile.
+    const a = sql(`begin; select public.edit_indicator('${id}', '${U}', '+1 202 555 0147'); select pg_sleep(1.5); commit;`);
+    await sleep(400);
+    const b = await timed(
+      sql(`select public.apply_indicator_normalization('${id}', '+1 555 0147', null, 'phone_e164_libphonenumber_v1') ->> 'status';`),
+    );
+    await a;
+    const row = await sqlOk(
+      `select coalesce(normalized_value, '<null>') || '|' || normalization_rule || '|' || review_status from public.indicators where id = '${id}';`,
+    );
+    return [
+      ["stale apply waited for the correction's lock", b.ms >= 700],
+      ["stale apply was rejected", b.stdout === "stale"],
+      ["corrected indicator left pending (not flagged by the stale result)", row === "<null>|pending_normalization|reviewed"],
+    ];
   },
 
   async "cleanup listing during and after finalization never lists the evidence"() {

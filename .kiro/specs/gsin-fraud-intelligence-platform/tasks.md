@@ -99,12 +99,12 @@ Tasks are ordered so each step wires into the previous one: the database schema 
     - **Property 9: Edit Preserves Original Extraction** — **Validates: Requirements 2.6**
     - **Property 11: Confidence Threshold Flagging** — **Validates: Requirements 2.4**
 
-- [ ] 6. Normalization engine
-  - [ ] 6.1 Implement `normalizeIndicator` for all indicator types
+- [x] 6. Normalization engine
+  - [x] 6.1 Implement `normalizeIndicator` for all indicator types
     - URL canonicalization (lowercase host, strip default ports/tracking params, ordered params), phone E.164 via `libphonenumber-js` `parsePhoneNumberWithError` + `isValid()` + `.number`, pass-through rules for social/company/crypto; return `null` for unparseable phones (stored flagged, excluded from matching); record `normalization_rule` id per rule
     - _Requirements: 3.3_
 
-  - [ ]* 6.2 Write property tests for normalization
+  - [x]* 6.2 Write property tests for normalization
     - **Property 1: Normalization Idempotence** — **Validates: Requirements 3.3**
     - **Property 2: Phone E.164 Round Trip** — **Validates: Requirements 3.3**
 

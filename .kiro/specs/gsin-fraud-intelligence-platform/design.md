@@ -490,6 +490,20 @@ function normalizeIndicator(
 
 Unparseable phone numbers are stored as raw indicators with `review_status = 'flagged'` and do not participate in matching. Such rows keep `raw_value` and `original_extraction_value`, store `normalized_value = NULL`, and record the attempted rule in `normalization_rule` (e.g. `phone_e164_libphonenumber_v1`). The database enforces that a NULL `normalized_value` is always `flagged`, that `normalized_value` is never a blank string, and that no relationship can reference an indicator without a normalized value.
 
+**Normalization rules (Task 6, `lib/normalization/normalizeIndicator.ts`).** Deterministic and idempotent (`normalize(normalize(x)) = normalize(x)`); every result records a versioned rule id. "Pass-through" for social/company/crypto is implemented as conservative, identity-preserving canonicalization — only differences that never distinguish two real identifiers are removed, so equivalent values written differently still match:
+
+| Type | Rule id | Canonical form | Unparseable (→ `normalized_value` NULL, flagged) |
+|---|---|---|---|
+| url | `url_canonicalization_v1` | Scheme and host lower-cased (IDN → punycode, trailing dot removed); default ports dropped; credentials and fragment dropped; tracking parameters (`utm_*`, `fbclid`, `gclid`, `msclkid`, …) removed; remaining query parameters sorted; path case, trailing slashes and non-default ports kept. Scheme-less values are read as `https://` | Non-http(s) schemes, whitespace, single-label hosts, malformed URLs |
+| phone_number | `phone_e164_libphonenumber_v1` | E.164 via `libphonenumber-js` (full "max" metadata): `parsePhoneNumberWithError` + `isValid()` + `.number`. International format required — no default country is assumed | Not parseable or not valid for its region. Validity is syntactic only; it does not prove a number is assigned or in service |
+| social_media_account | `social_handle_casefold_v1` | NFKC, whitespace collapsed, case-folded, leading `@` removed | Empty after folding |
+| company_identity | `company_name_casefold_v1` | NFKC, whitespace collapsed, case-folded; punctuation kept | Empty after folding |
+| crypto_wallet_address | `crypto_evm_lowercase_v1` / `crypto_bech32_lowercase_v1` / `crypto_passthrough_v1` | Whitespace removed; EVM (`0x` + 40 hex) and single-case bech32 are lower-cased (case-insensitive formats); everything else (e.g. Base58) passed through exactly — case-sensitive | Empty |
+
+**Applying results.** The engine runs on the server after AI extraction (all of the report's `pending_normalization` indicators, also when AI is unavailable), after manual entry and after an Analyst correction. Results are written only through `apply_indicator_normalization` (service-role-only `SECURITY DEFINER`): under a row lock it applies the result only if `raw_value` still equals the value that was normalized (otherwise `stale` — a concurrent correction always wins), changes only `normalized_value`, `normalization_rule` and — for unparseable values — `review_status = 'flagged'`, never clears an existing flag (e.g. low confidence), skips seed indicators and is a no-op when re-applied. `raw_value`, `original_extraction_value` and all provenance columns are untouched. **Task 7.2 integration point:** an apply result of `normalized` or `flagged` means `normalized_value` may have changed; relationship re-evaluation (see "Relationship revalidation after indicator correction") must run for that indicator at exactly that point in `lib/normalization/normalizationService.ts` (both `normalizePendingIndicators` and `normalizeIndicatorById`). Task 6 itself creates and changes no relationships.
+
+**Open question (Task 11 seed data).** The seed numbers in "Seed Script Design" (`+1 555 0147`, `+44 1632 960123`) do **not** pass `isValid()` with `libphonenumber-js`, so under these rules they would be stored flagged and could not produce the expected A↔C phone match. Valid fictional alternatives exist (e.g. `+1 202 555 0147` — US 555-01xx in a real area code; `+44 20 7946 0958` — Ofcom drama range). To be decided before Task 11.
+
 ### Matching Engine Interface
 
 ```typescript

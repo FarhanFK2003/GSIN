@@ -4,6 +4,7 @@
 import "server-only";
 import { z } from "zod";
 import { ForbiddenError, UnauthorizedError, withAuthorizedAdmin } from "@/lib/supabase/requireAnalyst";
+import { normalizeIndicatorById } from "@/lib/normalization/normalizationService";
 import { readExtractionConfig } from "./config";
 import { runReportExtraction, type ReportExtractionOutcome } from "./reportExtraction";
 import { INDICATOR_TYPES } from "./types";
@@ -124,7 +125,11 @@ export async function addManualIndicatorAsReportOwner(
           if (error.code === "23503") return { ok: false as const, error: "That evidence file does not belong to this report." };
           throw new Error(error.message);
         }
-        return { ok: true as const, data: { status: (data as { status: "created" | "duplicate" }).status } };
+        const created = data as { status: "created" | "duplicate"; indicator_id?: string };
+        // Normalize the new indicator right away (Task 6); failures leave it pending for
+        // the next extraction run, which normalizes all pending indicators.
+        if (created.status === "created" && created.indicator_id) await normalizeIndicatorById(admin, created.indicator_id);
+        return { ok: true as const, data: { status: created.status } };
       },
     );
   } catch (error) {
@@ -152,7 +157,10 @@ export async function editIndicatorAsReportOwner(
           if (/indicator_forbidden/.test(error.message)) throw new ForbiddenError();
           throw new Error(error.message);
         }
-        return { ok: true as const, data: { status: (data as { status: "updated" | "unchanged" }).status } };
+        const edited = data as { status: "updated" | "unchanged" };
+        // Re-normalize the corrected value (edit_indicator reset it to pending).
+        if (edited.status === "updated") await normalizeIndicatorById(admin, indicatorId);
+        return { ok: true as const, data: { status: edited.status } };
       },
     );
   } catch (error) {
