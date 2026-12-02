@@ -11,9 +11,12 @@ export function AppHeader({ email }: { email: string | undefined }) {
             <GsinMark className="h-7 w-7 text-cyan-400" />
             <span className="text-sm font-semibold tracking-wide text-white">GSIN</span>
           </Link>
-          <nav className="text-sm">
+          <nav className="flex gap-4 text-sm">
             <Link href="/reports/new" className="text-slate-300 hover:text-white">
               Submit report
+            </Link>
+            <Link href="/graph" className="text-slate-300 hover:text-white">
+              Graph
             </Link>
           </nav>
         </div>

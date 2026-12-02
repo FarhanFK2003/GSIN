@@ -7,6 +7,9 @@ export default defineConfig({
       "@": fileURLToPath(new URL("./", import.meta.url)),
     },
   },
+  // Compile .tsx components the way Next.js does (automatic JSX runtime) when a test renders
+  // one; tsconfig's "jsx": "preserve" is meant for Next's own compiler.
+  esbuild: { jsx: "automatic" },
   test: {
     environment: "node",
     include: ["**/*.test.ts"],

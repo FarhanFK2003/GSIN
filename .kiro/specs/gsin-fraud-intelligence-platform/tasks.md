@@ -146,16 +146,16 @@ Tasks are ordered so each step wires into the previous one: the database schema 
   - Ensure all tests pass (unit, property, schema integration), ask the user if questions arise.
   - _Requirements: 5.3 (backend half)_
 
-- [ ] 10. Investigation Graph
-  - [ ] 10.1 Build graph data API
+- [x] 10. Investigation Graph
+  - [x] 10.1 Build graph data API
     - Server-side data fetch assembling nodes (reports, indicators by category) and edges (relationships with type, corroboration level, shared value, provenance) for the graph page
     - _Requirements: 6.1, 6.3_
 
-  - [ ] 10.2 Implement Cytoscape.js graph component
+  - [x] 10.2 Implement Cytoscape.js graph component
     - Client component at `/graph`: distinct node styles per type (report vs indicator category), edge styles per type (solid exact_match, dashed similarity_lead), disputed/invalidated indicators visually distinguished, flagged indicators dashed border; pan/zoom/re-layout preserving selection; render target < 3s for MVP dataset; < 500ms interaction response
     - _Requirements: 6.1, 6.3, 6.4, 6.5, 13.1, 13.2_
 
-  - [ ] 10.3 Build detail panel and evidence inspection
+  - [x] 10.3 Build detail panel and evidence inspection
     - On node/edge click: detail panel showing source report, corroboration level, supporting evidence; for edges: relationship type, shared indicators, normalized values, match method, source report and evidence links opening the signed-URL evidence viewer; similarity leads labeled "Potential Lead" distinct from confirmed
     - _Requirements: 4.1, 4.2, 4.3, 6.2, 6.3_
 
