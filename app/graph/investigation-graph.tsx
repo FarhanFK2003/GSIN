@@ -56,6 +56,12 @@ export function InvestigationGraph({ graph }: { graph: GraphData }) {
     };
   }, [elements]);
 
+  /** Keyboard / list selection of a relationship: same effect as clicking its edge. */
+  function select(relationshipId: string) {
+    if (cyRef.current) selectElement(cyRef.current, `rel:${relationshipId}`);
+    setSelection({ kind: "relationship", id: relationshipId });
+  }
+
   async function changeLayout(name: LayoutName) {
     setLayout(name);
     layoutRef.current = name;
@@ -107,9 +113,40 @@ export function InvestigationGraph({ graph }: { graph: GraphData }) {
           className="mt-3 h-[60vh] min-h-[360px] w-full rounded-lg border border-slate-800 bg-slate-900/60 lg:h-[calc(100vh-14rem)]"
         />
         <Legend />
+        <RelationshipList graph={graph} selectedId={selection?.kind === "relationship" ? selection.id : null} onSelect={select} />
       </div>
       <DetailPanel graph={graph} selection={selection} />
     </div>
+  );
+}
+
+/**
+ * Text alternative to the canvas (Task 15): the canvas is not keyboard- or screen-reader-
+ * accessible, so every relationship is also listed as a button that selects its edge.
+ */
+function RelationshipList({ graph, selectedId, onSelect }: { graph: GraphData; selectedId: string | null; onSelect: (id: string) => void }) {
+  const titles = new Map(graph.reports.map((r) => [r.id, r.title]));
+  return (
+    <details className="mt-3 rounded-lg border border-slate-800 bg-slate-900/40 p-3 text-xs">
+      <summary className="cursor-pointer text-slate-300">Relationships list ({graph.relationships.length}) — keyboard access</summary>
+      <ul className="mt-2 space-y-1">
+        {graph.relationships.map((r) => {
+          const kind = r.reviewStatus === "needs_review" ? "Needs review" : r.type === "similarity_lead" ? "Potential lead" : "Exact match";
+          return (
+            <li key={r.id}>
+              <button
+                type="button"
+                aria-pressed={selectedId === r.id}
+                onClick={() => onSelect(r.id)}
+                className={`w-full rounded px-2 py-1 text-left hover:bg-slate-800 ${selectedId === r.id ? "bg-slate-800" : ""}`}
+              >
+                {kind} · <span className="font-mono">{r.sharedNormalizedValue}</span> · {titles.get(r.reportAId)} ↔ {titles.get(r.reportBId)}
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </details>
   );
 }
 

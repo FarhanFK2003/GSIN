@@ -195,11 +195,11 @@ Tasks are ordered so each step wires into the previous one: the database schema 
     - **Property 12: Citation Blocking** — **Validates: Requirements 7.3**
 
 - [ ] 15. E2E and integration verification
-  - [ ] 15.1 Write Supabase integration tests
+  - [x] 15.1 Write Supabase integration tests
     - Full submission with mocked AI → indicators with provenance; two reports sharing indicator → relationship; RLS anon-rejection/authenticated-read; upload and retrieval; corroboration upgrade on independent indicators
     - _Requirements: 2.3, 3.2, 15.1, 4.5_
 
-  - [ ] 15.2 Write Playwright E2E for MVP Core chain
+  - [x] 15.2 Write Playwright E2E for MVP Core chain
     - Sign in → seeded graph: ≥3 report nodes, ≥1 exact edge, ≥1 similarity edge; exact edge click shows shared indicator + evidence links; similarity edge labeled "Potential Lead"; evidence link opens viewer
     - _Requirements: 5.1, 5.3, 6.2, 4.1, 4.2_
 
