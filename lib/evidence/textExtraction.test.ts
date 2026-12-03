@@ -30,6 +30,35 @@ function buildPdf(pageContent: string | null): Uint8Array {
   return encode(pdf);
 }
 
+/**
+ * Builds a valid multi-page PDF sharing one non-embedded standard font (Helvetica).
+ * Pages are US-Letter width: pdf.js drops glyphs positioned outside the page box.
+ */
+function buildMultiPagePdf(pageContents: string[]): Uint8Array {
+  const n = pageContents.length;
+  const pageIds = pageContents.map((_, i) => 4 + i * 2);
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    `<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(" ")}] /Count ${n} >>`,
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  ];
+  pageContents.forEach((content, i) => {
+    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 144] /Contents ${pageIds[i] + 1} 0 R /Resources << /Font << /F1 3 0 R >> >> >>`);
+    objects.push(`<< /Length ${content.length} >>\nstream\n${content}\nendstream`);
+  });
+  let pdf = "%PDF-1.4\n";
+  const offsets: number[] = [];
+  objects.forEach((body, i) => {
+    offsets.push(pdf.length);
+    pdf += `${i + 1} 0 obj\n${body}\nendobj\n`;
+  });
+  const xrefOffset = pdf.length;
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  pdf += offsets.map((o) => `${String(o).padStart(10, "0")} 00000 n \n`).join("");
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+  return encode(pdf);
+}
+
 describe("extractionPathFor", () => {
   it.each([
     ["text/plain", "direct_text"],
@@ -89,6 +118,41 @@ describe("PDF text-layer extraction (unpdf)", () => {
   it("fails safely on a corrupt PDF without throwing", async () => {
     const result = await extractEvidenceText({ bytes: encode("%PDF-1.4\ngarbage"), mimeType: "application/pdf" });
     expect(result).toEqual({ status: "failed", extractionPath: "pdf_text_layer", error: "The PDF could not be read." });
+  });
+
+  // pdfjs-dist is not installed, so unpdf skips its Node defaults (standard-font / CMap
+  // URLs) — the code path behind the build warning. Text extraction must not depend on them.
+  it("extracts every page of a multi-page PDF without pdf.js standard-font data", async () => {
+    const pdf = buildMultiPagePdf([
+      "BT /F1 14 Tf 20 100 Td (Page one: wallet bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh) Tj ET",
+      "BT /F1 14 Tf 20 100 Td (Page two: support@novatrade-capital.example) Tj ET",
+      "BT /F1 14 Tf 20 100 Td (Page three: +1 202 555 0147) Tj ET",
+    ]);
+    const result = await extractEvidenceText({ bytes: pdf, mimeType: "application/pdf" });
+    expect(result.status).toBe("succeeded");
+    const text = result.status === "succeeded" ? result.text : "";
+    expect(text).toContain("bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh");
+    expect(text).toContain("support@novatrade-capital.example");
+    expect(text).toContain("+1 202 555 0147");
+    expect(text.indexOf("Page one")).toBeLessThan(text.indexOf("Page two"));
+    expect(text.indexOf("Page two")).toBeLessThan(text.indexOf("Page three"));
+  });
+
+  it("does not mutate or detach the caller's evidence bytes", async () => {
+    const pdf = buildPdf("BT /F1 18 Tf 20 100 Td (NovaTrade Capital LLC) Tj ET");
+    const before = pdf.slice();
+    await extractEvidenceText({ bytes: pdf, mimeType: "application/pdf" });
+    expect(pdf.byteLength).toBe(before.byteLength);
+    expect(pdf).toEqual(before);
+  });
+});
+
+describe("production bundling of unpdf", () => {
+  // The tests above run unpdf unbundled under Node; the production server must load the
+  // same module rather than a webpack-rewritten copy (see next.config.ts).
+  it("next.config.ts keeps unpdf external to the server bundle", async () => {
+    const { default: nextConfig } = await import("../../next.config");
+    expect(nextConfig.serverExternalPackages).toContain("unpdf");
   });
 });
 
