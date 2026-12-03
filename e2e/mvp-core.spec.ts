@@ -26,8 +26,13 @@ test.describe("MVP Core chain (seeded)", () => {
     expect(await exactEdges.count()).toBeGreaterThanOrEqual(1);
     expect(await leadEdges.count()).toBeGreaterThanOrEqual(1);
 
-    // Exact match: the seeded A↔C phone number.
-    await page.getByRole("button", { name: /^Exact match · \+12025550147 · / }).click();
+    // Exact match: the seeded A↔C phone number. Anchored to that report pair because other
+    // reports in the project may share the value; the pair order follows the report ids.
+    await page
+      .getByRole("button", {
+        name: /^Exact match · \+12025550147 · (Global Nova Investments ↔ NovaTrade Capital|NovaTrade Capital ↔ Global Nova Investments)$/,
+      })
+      .click();
     const panel = page.getByRole("complementary", { name: "Details" });
     await expect(panel.getByRole("heading", { name: "Exact match" })).toBeVisible();
     await expect(panel).toContainText("+12025550147");

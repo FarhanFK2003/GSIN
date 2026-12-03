@@ -100,9 +100,10 @@ What has been run in this repository's development environment:
 
 - typecheck, lint, the unit suite, the production build and a client-bundle scan for server secrets and privileged identifiers;
 - `npm run test:db` on **local PostgreSQL 17 with a Supabase stand-in shim** (not hosted Supabase);
-- Playwright `public` project in Chromium against a production build without Supabase configured.
+- Playwright `public` project in Chromium against a production build without Supabase configured;
+- **MVP Core checkpoint (Task 12) on a hosted Supabase test project**, with `npm run dev` and Chromium: `npm run seed` twice (nothing created on either run, 7 of 7 expected relationships), sign-in through Supabase Auth, the graph's exact-match and potential-lead edges and their detail panels, and evidence opened through a 60-second signed Storage URL; the Playwright `seeded` spec `e2e/mvp-core.spec.ts` passed (4 passed, the real-AI test skipped). See design.md, "MVP Core Checkpoint (Task 12)".
 
-Not yet run: the Supabase integration suite and the seeded Playwright tests (they need a Supabase project), real AI extraction / summary calls, and a hosted deployment. The Task 12 checkpoint (seed → sign in → graph → evidence in a browser on a real project) is therefore still open in `tasks.md`.
+Not yet run: the Supabase integration suite and the `report-flow` browser test (they write data that cannot be removed, because the audit log is append-only), real AI extraction / summary calls under test, a production build against Supabase, browsers other than Chromium, and a hosted deployment.
 
 ## Safety guardrails
 

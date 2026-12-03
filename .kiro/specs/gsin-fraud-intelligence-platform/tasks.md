@@ -168,9 +168,10 @@ Tasks are ordered so each step wires into the previous one: the database schema 
     - Automated check asserting the seven expected relationships: A↔B ×3 exact, A↔C ×2 exact, B↔C exact (company), B↔C similarity_lead (URL pair); both types discovered without manual intervention on a fresh environment
     - _Requirements: 9.6, 5.3_
 
-- [ ] 12. Checkpoint - MVP Core demonstrable end-to-end
+- [x] 12. Checkpoint - MVP Core demonstrable end-to-end
   - Run seed, sign in, view graph, click exact and similarity edges, inspect evidence; ensure the full chain works in one session. Ensure all tests pass, ask the user if questions arise.
   - _Requirements: 5.1, 5.3_
+  - Status: verified 2026-12-03 on a hosted Supabase test project in Chromium (Playwright-driven, `npm run dev`): seed run twice (nothing created, 7 of 7 expected relationships), sign-in through Supabase Auth, graph with 6 exact + 1 potential-lead seed relationships, exact-edge and lead-edge panels, evidence through a 60-second signed URL, no console errors; `e2e/mvp-core.spec.ts` (seeded) 4 passed / 1 skipped (real-AI test). Not covered: production build against Supabase, other browsers, real AI calls, new evidence uploads (Task 15), Vercel. Details: design.md, "MVP Core Checkpoint (Task 12)"
 
 - [x] 13. Investigation Dashboard (secondary)
   - [x] 13.1 Build dashboard views
