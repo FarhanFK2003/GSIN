@@ -205,10 +205,11 @@ Tasks are ordered so each step wires into the previous one: the database schema 
     - Sign in → seeded graph: ≥3 report nodes, ≥1 exact edge, ≥1 similarity edge; exact edge click shows shared indicator + evidence links; similarity edge labeled "Potential Lead"; evidence link opens viewer
     - _Requirements: 5.1, 5.3, 6.2, 4.1, 4.2_
 
-- [ ] 16. Final checkpoint - All tests pass and safety guardrails verified
+- [x] 16. Final checkpoint - All tests pass and safety guardrails verified
   - Ensure all tests pass, ask the user if questions arise.
   - Verify guardrails: no automated external publication, similarity leads never confirmed, human-reviewed requires Analyst, disclaimer present in reports.
   - _Requirements: 10.1, 10.2, 10.3, 10.4_
+  - Status: verified 2026-12-04. Local: typecheck, lint, `npm test` 670 passed, `npm run test:db` (PostgreSQL 17 + stand-in shim) 461 SQL + 59 race checks passed, including the 16 catalog-wide guardrail checks. Hosted test project, read-only: anon gets 401 from the API (no table, no function visible) and sees no Storage objects. Integration and seeded E2E suites passed in Tasks 12/15 and were not re-run (they write data). Changes: a human-reviewed similarity lead is labelled "Reviewed by an Analyst — still a potential lead, not a confirmed match" everywhere (approved: presentation only, transitions unchanged); provider configuration errors no longer echo the configured value; new static checks for other outbound channels. Not verified: a production build/bundle scan in this pass (dev server running), Vercel. Details: design.md, "Final Guardrail Verification (Task 16)"
 
 ## Notes
 

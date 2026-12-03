@@ -4,7 +4,7 @@ import { AppHeader } from "@/app/_components/app-header";
 import { INDICATOR_TYPE_LABELS } from "@/app/reports/[id]/indicator-labels";
 import type { Dashboard } from "@/lib/dashboard/buildDashboard";
 import { loadDashboard } from "@/lib/dashboard/dashboardData";
-import { LEVEL_LABELS } from "@/lib/matching/corroborationView";
+import { LEVEL_LABELS, relationshipLevelLabel } from "@/lib/matching/corroborationView";
 import { requireAnalystForPage } from "@/lib/supabase/requireAnalyst";
 import { ReportSelection } from "./report-selection";
 
@@ -108,7 +108,7 @@ function DashboardBody({ dashboard }: { dashboard: Dashboard }) {
                 </div>
                 <p className="mt-1 break-all font-mono text-xs text-slate-300">{rel.shared_normalized_value}</p>
                 <p className="mt-1 text-xs text-slate-500">
-                  Discovered {utc(rel.discovery_timestamp)} · {LEVEL_LABELS[rel.corroboration_level] ?? rel.corroboration_level}
+                  Discovered {utc(rel.discovery_timestamp)} · {relationshipLevelLabel(rel.relationship_type, rel.corroboration_level)}
                 </p>
               </li>
             ))}

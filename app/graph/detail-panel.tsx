@@ -9,7 +9,7 @@ import { EvidenceViewer } from "@/app/_components/evidence-viewer";
 import { INDICATOR_TYPE_LABELS } from "@/app/reports/[id]/indicator-labels";
 import { POTENTIAL_LEAD_LABEL, type GraphData, type GraphEvidence, type GraphIndicator, type GraphReport } from "@/lib/graph/buildGraph";
 import type { Selection } from "@/lib/graph/cyGraph";
-import { LEVEL_LABELS } from "@/lib/matching/corroborationView";
+import { LEVEL_LABELS, relationshipLevelLabel } from "@/lib/matching/corroborationView";
 
 const utc = (iso: string) => `${new Date(iso).toLocaleString("en-US", { timeZone: "UTC" })} UTC`;
 
@@ -61,7 +61,7 @@ export function DetailPanel({ graph, selection }: { graph: GraphData; selection:
                 : `Similarity algorithm ${rel.similarityAlgorithm}, score ${rel.similarityScore.toFixed(2)}`}
             </Field>
             <Field label="Discovered">{utc(rel.discoveryTimestamp)}</Field>
-            <Field label="Corroboration level">{LEVEL_LABELS[rel.corroborationLevel] ?? rel.corroborationLevel}</Field>
+            <Field label="Corroboration level">{relationshipLevelLabel(rel.type, rel.corroborationLevel)}</Field>
             <Field label="Review status">{rel.reviewStatus}</Field>
           </div>
           <SharedIndicator title="Indicator A" indicator={a} report={reports.get(rel.reportAId)} evidence={evidence} />

@@ -30,7 +30,7 @@ describe("readExtractionConfig (lazy, no fallbacks)", () => {
   });
 
   it("rejects unsupported providers and insecure endpoints", () => {
-    expect(readExtractionConfig({ ...full, EXTRACTION_PROVIDER: "anthropic" })).toMatchObject({ ok: false, error: expect.stringMatching(/not supported/) });
+    expect(readExtractionConfig({ ...full, EXTRACTION_PROVIDER: "anthropic" })).toMatchObject({ ok: false, error: expect.stringMatching(/unsupported value/) });
     expect(readExtractionConfig({ ...full, AI_API_BASE_URL: "http://proxy.example/v1" })).toEqual({ ok: false, error: "AI_API_BASE_URL must use https." });
     expect(readExtractionConfig({ ...full, AI_API_BASE_URL: "not a url" })).toEqual({ ok: false, error: "AI_API_BASE_URL is not a valid URL." });
   });

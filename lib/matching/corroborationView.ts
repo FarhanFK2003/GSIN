@@ -87,3 +87,16 @@ export const LEVEL_LABELS: Record<string, string> = {
   disputed: "Disputed by an Analyst",
   invalidated: "Invalidated by an Analyst",
 };
+
+/**
+ * Task 16 (Requirements 4.2, 4.7, 10.1). An Analyst may review a similarity lead (approved
+ * Task 8 transition table), but a lead is never presented as a confirmed connection — so its
+ * `human-reviewed` level reads as reviewed, not confirmed.
+ */
+export const LEAD_REVIEWED_LABEL = "Reviewed by an Analyst — still a potential lead, not a confirmed match";
+
+/** Corroboration-level label for a relationship, never presenting a similarity lead as confirmed. */
+export function relationshipLevelLabel(relationshipType: string, level: string): string {
+  if (relationshipType === "similarity_lead" && level === "human-reviewed") return LEAD_REVIEWED_LABEL;
+  return LEVEL_LABELS[level] ?? level;
+}

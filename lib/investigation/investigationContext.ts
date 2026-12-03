@@ -63,7 +63,10 @@ export function relationshipStatus(r: Pick<ContextRelationshipRow, "relationship
   if (r.review_status === "needs_review") return "NEEDS REVIEW — no longer satisfies its matching rule; not evidence";
   if (r.corroboration_level === "invalidated") return "INVALIDATED by an Analyst — not evidence";
   if (r.corroboration_level === "disputed") return "DISPUTED by an Analyst — contested, not evidence";
-  if (r.relationship_type === "similarity_lead") return `POTENTIAL LEAD — similar but not identical values (score ${r.similarity_score.toFixed(2)}); unconfirmed`;
+  if (r.relationship_type === "similarity_lead") {
+    const reviewed = r.corroboration_level === "human-reviewed" ? "reviewed by an Analyst, still " : "";
+    return `POTENTIAL LEAD — similar but not identical values (score ${r.similarity_score.toFixed(2)}); ${reviewed}unconfirmed`;
+  }
   if (r.corroboration_level === "human-reviewed") return "EXACT MATCH of normalized values — reviewed by an Analyst";
   return "EXACT MATCH of normalized values";
 }

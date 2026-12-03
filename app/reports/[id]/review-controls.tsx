@@ -13,11 +13,14 @@ export function ReviewControls({
   targetId,
   level,
   canConfirm,
+  isLead = false,
 }: {
   targetType: "indicator" | "relationship";
   targetId: string;
   level: string;
   canConfirm: boolean;
+  /** A similarity lead can be reviewed but never becomes a confirmed match (Req 4.2, 10.1). */
+  isLead?: boolean;
 }) {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
@@ -37,7 +40,7 @@ export function ReviewControls({
     <span className="inline-flex flex-wrap items-center gap-2">
       {canConfirm && !final && level !== "human-reviewed" ? (
         <button type="button" disabled={pending} onClick={() => act("human-reviewed")} className={button}>
-          Confirm (human review)
+          {isLead ? "Mark reviewed (stays a potential lead, not a confirmed match)" : "Confirm (human review)"}
         </button>
       ) : null}
       {level !== "disputed" && level !== "invalidated" ? (

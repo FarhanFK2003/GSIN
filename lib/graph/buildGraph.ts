@@ -226,7 +226,7 @@ export function relationshipClasses(r: Pick<GraphRelationship, "type" | "reviewS
   if (r.reviewStatus === "needs_review") classes.push("needs-review");
   if (r.corroborationLevel === "disputed") classes.push("disputed");
   else if (r.corroborationLevel === "invalidated") classes.push("invalidated");
-  else if (r.corroborationLevel === "human-reviewed" && r.reviewStatus !== "needs_review") classes.push("human-reviewed");
+  else if (r.corroborationLevel === "human-reviewed" && r.reviewStatus !== "needs_review" && r.type === "exact_match") classes.push("human-reviewed");
   return classes;
 }
 

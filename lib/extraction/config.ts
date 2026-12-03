@@ -23,7 +23,9 @@ export function readExtractionConfig(env: NodeJS.ProcessEnv = process.env): Conf
   if (provider !== "openai") {
     return {
       ok: false,
-      error: `EXTRACTION_PROVIDER "${provider.slice(0, 40)}" is not supported — supported providers: openai.`,
+      // The value itself is never echoed: this message is stored on the report and shown to
+      // Analysts, and a misplaced secret must not leak through it (Task 16).
+      error: "EXTRACTION_PROVIDER is set to an unsupported value — supported providers: openai.",
     };
   }
 

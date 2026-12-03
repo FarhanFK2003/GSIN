@@ -26,7 +26,7 @@ const provider = (fetchImpl: unknown, readConfig = () => ({ ok: true as const, c
 describe("readSummaryConfig (lazy, no fallbacks)", () => {
   it.each([
     [{}, "SUMMARY_PROVIDER is not configured — set it to enable report generation."],
-    [{ SUMMARY_PROVIDER: "other" }, 'SUMMARY_PROVIDER "other" is not supported — supported providers: openai.'],
+    [{ SUMMARY_PROVIDER: "sk-secret-pasted-here" }, "SUMMARY_PROVIDER is set to an unsupported value — supported providers: openai."],
     [{ SUMMARY_PROVIDER: "openai" }, "SUMMARY_MODEL is not configured — set it to enable report generation."],
     [{ SUMMARY_PROVIDER: "openai", SUMMARY_MODEL: "m" }, "AI_API_KEY is not configured — set it to enable report generation."],
     [{ ...env, AI_API_BASE_URL: "http://api.example.test" }, "AI_API_BASE_URL must use https."],

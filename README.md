@@ -108,7 +108,7 @@ Not yet run: real AI extraction / summary calls under test (the `E2E_AI` investi
 
 ## Safety guardrails
 
-- Similarity leads are labelled "Potential Lead — not a confirmed match" everywhere and can never be corroborated (database CHECK).
+- Similarity leads are labelled "Potential Lead — not a confirmed match" everywhere and can never be corroborated (database CHECK); a lead an Analyst has reviewed is shown as "Reviewed by an Analyst — still a potential lead, not a confirmed match".
 - Relationships that no longer satisfy their rule move to `needs_review` and never count as evidence; provenance columns are immutable and rows are never deleted by the application.
 - Corroboration requires independent evidence; `human-reviewed` is set only by an explicit, audited Analyst action.
 - Investigation reports are blocked unless every source report and a shared indicator are cited; accusatory or overconfident wording is blocked; a fixed disclaimer is stored with every report; AI text is rendered as plain text.

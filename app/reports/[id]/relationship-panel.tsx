@@ -2,7 +2,7 @@
 // relationships this report participates in. Similarity leads are labelled as potential
 // leads only; relationships in review are never presented as valid matches.
 import Link from "next/link";
-import { EXCLUSION_LABELS, LEVEL_LABELS } from "@/lib/matching/corroborationView";
+import { EXCLUSION_LABELS, relationshipLevelLabel } from "@/lib/matching/corroborationView";
 import { RetryMatchingButton } from "./retry-matching-button";
 import { ReviewControls } from "./review-controls";
 
@@ -95,7 +95,7 @@ export function RelationshipPanel({
                 </div>
                 <p className="mt-2 break-all font-mono text-sm text-slate-200">{rel.shared_normalized_value}</p>
                 <p className="mt-1 text-xs text-slate-500">
-                  Corroboration level: {LEVEL_LABELS[rel.corroboration_level] ?? rel.corroboration_level}
+                  Corroboration level: {relationshipLevelLabel(rel.relationship_type, rel.corroboration_level)}
                   {lead
                     ? " · Similarity leads never count as corroborating evidence."
                     : inReview
@@ -109,6 +109,7 @@ export function RelationshipPanel({
                       targetId={rel.id}
                       level={rel.corroboration_level}
                       canConfirm={!inReview}
+                      isLead={lead}
                     />
                   </div>
                 ) : null}

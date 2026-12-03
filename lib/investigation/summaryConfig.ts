@@ -19,7 +19,8 @@ export function readSummaryConfig(env: NodeJS.ProcessEnv = process.env): Summary
   const provider = env.SUMMARY_PROVIDER?.trim();
   if (!provider) return { ok: false, error: "SUMMARY_PROVIDER is not configured — set it to enable report generation." };
   if (provider !== "openai") {
-    return { ok: false, error: `SUMMARY_PROVIDER "${provider.slice(0, 40)}" is not supported — supported providers: openai.` };
+    // The value itself is never echoed (it reaches the Analyst UI); see lib/extraction/config.ts.
+    return { ok: false, error: "SUMMARY_PROVIDER is set to an unsupported value — supported providers: openai." };
   }
   const model = env.SUMMARY_MODEL?.trim();
   if (!model) return { ok: false, error: "SUMMARY_MODEL is not configured — set it to enable report generation." };

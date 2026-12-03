@@ -4,7 +4,15 @@
 // client component that imports server-only code.
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
-import { describe, expect, it } from "vitest";
+import fc from "fast-check";
+import { describe, expect, it, vi } from "vitest";
+import { relationshipClasses } from "@/lib/graph/buildGraph";
+import { relationshipStatus } from "@/lib/investigation/investigationContext";
+import { LEAD_REVIEWED_LABEL, LEVEL_LABELS, relationshipLevelLabel } from "@/lib/matching/corroborationView";
+
+vi.mock("server-only", () => ({}));
+const { readExtractionConfig } = await import("@/lib/extraction/config");
+const { readSummaryConfig } = await import("@/lib/investigation/summaryConfig");
 
 const ROOT = process.cwd();
 
@@ -45,6 +53,11 @@ describe("no automated external publication (Requirement 10.4)", () => {
     expect(offenders).toEqual([]);
   });
 
+  it("no other outbound channel exists (XHR, beacons, sockets, event streams, Node network modules)", () => {
+    const channel = /\bXMLHttpRequest\b|\bsendBeacon\s*\(|\bnew\s+WebSocket\b|\bnew\s+EventSource\b|from\s+["'](node:)?(http|https|net|tls|dgram)["']|require\(\s*["'](node:)?(http|https|net|tls|dgram)["']\s*\)|\.channel\s*\(/;
+    expect(files.filter((f) => channel.test(strip(read(f))))).toEqual([]);
+  });
+
   it("no messaging, publishing or tracking libraries are installed", () => {
     const pkg = JSON.parse(read("package.json")) as { dependencies: Record<string, string> };
     expect(Object.keys(pkg.dependencies).sort()).toEqual(
@@ -69,10 +82,58 @@ describe("user-facing wording (Requirements 10.1, 10.2)", () => {
     }
   });
 
+  it("a similarity lead reviewed by an Analyst is still never presented as confirmed (Req 4.2, 4.7, 10.1)", () => {
+    expect(relationshipLevelLabel("similarity_lead", "human-reviewed")).toBe(LEAD_REVIEWED_LABEL);
+    expect(LEAD_REVIEWED_LABEL).toMatch(/not a confirmed match/);
+    expect(LEAD_REVIEWED_LABEL).not.toMatch(/\bconfirmation\b|\bconfirmed (connection|identity)\b/i);
+    expect(relationshipLevelLabel("exact_match", "human-reviewed")).toBe(LEVEL_LABELS["human-reviewed"]);
+    for (const level of ["unverified", "disputed", "invalidated"]) {
+      expect(relationshipLevelLabel("similarity_lead", level)).toBe(LEVEL_LABELS[level]);
+    }
+    expect(relationshipStatus({ relationship_type: "similarity_lead", review_status: "active", corroboration_level: "human-reviewed", similarity_score: 0.9 }))
+      .toMatch(/^POTENTIAL LEAD — .*unconfirmed$/);
+  });
+
+  it("a similarity lead edge never gets a corroborated or human-reviewed style, whatever its level", () => {
+    for (const level of ["unverified", "corroborated", "human-reviewed", "disputed", "invalidated"]) {
+      for (const reviewStatus of ["active", "needs_review"] as const) {
+        const classes = relationshipClasses({ type: "similarity_lead", reviewStatus, corroborationLevel: level as never });
+        expect(classes, `${level}/${reviewStatus}`).toContain("lead");
+        expect(classes).not.toContain("human-reviewed");
+        expect(classes).not.toContain("corroborated");
+      }
+    }
+  });
+
+  it("every UI place that shows a relationship's level goes through relationshipLevelLabel", () => {
+    const offenders = ui.filter((f) => /LEVEL_LABELS\[\s*rel\b/.test(strip(read(f))));
+    expect(offenders).toEqual([]);
+    for (const file of ["app/reports/[id]/relationship-panel.tsx", "app/graph/detail-panel.tsx", "app/dashboard/page.tsx"]) {
+      expect(read(file), file).toMatch(/relationshipLevelLabel\(/);
+    }
+  });
+
   it("the investigation disclaimer is fixed system text, stored with every report", () => {
     const generator = read("lib/investigation/reportGenerator.ts");
     expect(generator).toMatch(/disclaimer: INVESTIGATION_DISCLAIMER/);
     expect(read("lib/investigation/citations.ts")).toMatch(/investigative leads, not legal determinations\. No automated accusation of criminal activity is made/);
+  });
+});
+
+describe("no secrets in Analyst-visible errors", () => {
+  // Configuration errors are stored on reports and shown to every Analyst, so a value pasted
+  // into the wrong variable (e.g. an API key in *_PROVIDER) must never be echoed back.
+  it("configuration errors never echo the configured value", () => {
+    fc.assert(
+      // Key-like values ("sk-" never occurs in the messages, so a hit can only be an echo).
+      fc.property(fc.stringMatching(/^[A-Za-z0-9_-]{4,57}$/).map((s) => `sk-${s}`), (value) => {
+        const extraction = readExtractionConfig({ EXTRACTION_PROVIDER: value, EXTRACTION_MODEL: "m", AI_API_KEY: "k" } as unknown as NodeJS.ProcessEnv);
+        const summary = readSummaryConfig({ SUMMARY_PROVIDER: value, SUMMARY_MODEL: "m", AI_API_KEY: "k" } as unknown as NodeJS.ProcessEnv);
+        const token = value.trim().slice(0, 40);
+        return !extraction.ok && !summary.ok && !extraction.error.includes(token) && !summary.error.includes(token);
+      }),
+      { numRuns: 200 },
+    );
   });
 });
 
