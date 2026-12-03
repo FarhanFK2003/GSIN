@@ -40,7 +40,7 @@ e2e/            Playwright tests          integration/   Supabase integration te
 
 ## Setup
 
-Requirements: **Node.js ≥ 22.18** (the seed script uses Node's built-in TypeScript support), npm, and a Supabase project (hosted, or local via `supabase start`).
+Requirements: **Node.js 22.x, ≥ 22.18** (pinned in `package.json` `engines` and `.nvmrc`; the seed script uses Node's built-in TypeScript support and `unpdf` needs Node 22), npm, and a Supabase project (hosted, or local via `supabase start`).
 
 ```sh
 npm install
@@ -50,6 +50,7 @@ cp .env.local.example .env.local   # fill in the values — never commit .env.lo
 | Variable | Needed for |
 |---|---|
 | `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` | the app (browser-safe; access is enforced by RLS) |
+| `NEXT_PUBLIC_APP_URL` | the app's public origin, used for email-confirmation links (`http://localhost:3000` locally) |
 | `SUPABASE_SERVICE_ROLE_KEY` | server only — privileged writes after authorization |
 | `EXTRACTION_PROVIDER`, `EXTRACTION_MODEL`, `AI_API_KEY`, `AI_API_BASE_URL` | AI extraction (optional; manual entry works without) |
 | `SUMMARY_PROVIDER`, `SUMMARY_MODEL` | investigation report generation (optional) |
@@ -90,9 +91,76 @@ GSIN_VERIFY_DB_URL=postgresql://postgres@127.0.0.1:54329/gsin_verify npm run tes
 
 or, with migrations already applied to a local Supabase: `GSIN_VERIFY_DB_URL=<local db url> npm run test:db`. Set `PSQL` if `psql` is not on `PATH`.
 
-## Deployment (Vercel)
+## Deployment (Vercel, invite-only demo)
 
-Set the environment variables above in the Vercel project (server-only values without the `NEXT_PUBLIC_` prefix). `vercel.json` schedules `GET /api/cron/evidence-cleanup` daily at 02:00 UTC (the Hobby-plan maximum); Vercel sends `Authorization: Bearer $CRON_SECRET`. Long-running Server Actions (evidence finalization, report generation) declare `maxDuration = 60`. Add the deployment URL to Supabase Auth's redirect URLs (`/auth/confirm` handles email confirmation).
+GSIN is intended to be deployed as an **invite-only demo**: only Analysts created by an administrator can sign in; visitors cannot register. A successful local `npm run build` does **not** establish production readiness — the checklist at the end of this section has to pass on the deployed URL.
+
+### Runtime
+
+- **Node.js 22.x.** `package.json` declares `"engines": { "node": "22.x" }`, which Vercel uses for the build and the functions (it overrides the project's Node.js setting). `unpdf` (PDF text extraction) does not run on older versions.
+- Long-running Server Actions (evidence finalization, report generation) declare `maxDuration = 60`.
+- `vercel.json` schedules `GET /api/cron/evidence-cleanup` daily at 02:00 UTC (the Hobby-plan maximum). Vercel runs cron jobs on production deployments only and sends `Authorization: Bearer $CRON_SECRET`.
+- **Function region:** set it close to the Supabase project's region (Vercel → Project → Settings → Functions → Function Region). Look up the Supabase region in the Supabase project settings; do not guess it. Every request makes several Supabase round trips, and AI extraction plus matching must finish within 60 seconds.
+
+### Environment variables (Vercel → Project → Settings → Environment Variables)
+
+Set these for the **Production** environment only. Never copy `.env.local` into the repository or into a deployment artifact; enter each value in Vercel.
+
+| Group | Variables | Notes |
+|---|---|---|
+| Public (inlined into the browser bundle at build time) | `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `NEXT_PUBLIC_APP_URL` | `NEXT_PUBLIC_APP_URL` must be the **production URL** (e.g. `https://<your-domain>`), not `localhost`. The CSP allows exactly the origin of `NEXT_PUBLIC_SUPABASE_URL`. |
+| Server-only secrets | `SUPABASE_SERVICE_ROLE_KEY`, `AI_API_KEY`, `CRON_SECRET` | `CRON_SECRET` ≥ 16 characters. Mark them sensitive. |
+| Server-only configuration | `EXTRACTION_PROVIDER`, `EXTRACTION_MODEL`, `SUMMARY_PROVIDER`, `SUMMARY_MODEL`, `AI_API_BASE_URL` | Optional; without them the AI features report a configuration error and manual entry still works. |
+| Do **not** set on Vercel | `SEED_ANALYST_PASSWORD`, `GSIN_IT_*`, `E2E_*`, `PLAYWRIGHT_BASE_URL` | Local seeding and test tooling only. |
+
+- **The service-role key and the AI key must never be given a `NEXT_PUBLIC_` name.** Anything prefixed `NEXT_PUBLIC_` is embedded in JavaScript that every visitor downloads.
+- `NEXT_PUBLIC_*` values are fixed at build time: **changing one requires a new deployment** (a redeploy that rebuilds, not a restart). This includes the Supabase URL used by the Content-Security-Policy.
+- **Preview deployments must not receive the production service-role, AI or cron secrets.** Previews run on other URLs from other branches; with the production keys they would write to the production database and spend the production AI budget. Leave the Preview environment without these variables (privileged actions then fail closed), or point previews at a separate Supabase project. Keep Vercel's Deployment Protection enabled for previews.
+
+### Supabase configuration (dashboard; done manually by the project owner)
+
+Exact menu names vary between Supabase dashboard versions.
+
+1. **Disable public sign-ups** — Authentication → Sign In / Providers → turn off *Allow new users to sign up*. This setting is what enforces invite-only access: the sign-up form calls Supabase Auth directly from the browser with the public anon key, so hiding a link or page in the app would not stop anyone from calling the Auth API. With sign-ups disabled, the app's sign-up form shows "New account registration is disabled. Contact the platform administrator."
+2. **Create demo Analyst accounts administratively** — Authentication → Users → *Add user* → *Create new user*, with *Auto Confirm User* checked and a strong password, which you give to the Analyst out of band. (`npm run seed` creates the two fictional seed Analysts the same way.) Do not use *Invite user* or magic links: the app has no invite or password-setup page, and `/auth/confirm` accepts only sign-up confirmation links. There is no self-service password reset; reset passwords in the dashboard.
+3. **URL configuration** — Authentication → URL Configuration: set *Site URL* to the production URL, and add `https://<your-domain>/auth/confirm` to *Redirect URLs*. Remove `localhost` entries you no longer need.
+4. **SMTP** — Supabase's built-in email service is heavily rate-limited and meant for development. With sign-ups disabled and accounts created already confirmed, the demo sends no confirmation emails. If you ever re-enable sign-ups or any email flow, configure a custom SMTP server first (Authentication → Emails → SMTP Settings).
+
+The database migrations are already applied to the existing project; deploying the app does not change the schema.
+
+### Security headers
+
+`next.config.ts` sets `poweredByHeader: false` and, on every response, the headers built in `lib/security/securityHeaders.ts`:
+
+| Header | Purpose |
+|---|---|
+| `Content-Security-Policy` | `default-src 'self'`; scripts and styles from the app (`'unsafe-inline'`, see below; `'unsafe-eval'` only in `next dev`); `connect-src` and `img-src` add only the configured Supabase origin (browser Auth calls, direct evidence uploads, signed evidence image URLs); `object-src 'none'`, `base-uri 'self'`, `form-action 'self'`, `frame-ancestors 'none'` (no framing / clickjacking) |
+| `X-Content-Type-Options: nosniff` | browsers never reinterpret a response as another content type |
+| `Referrer-Policy: strict-origin-when-cross-origin` | report ids and query strings are not sent to other sites |
+| `X-Frame-Options: DENY` | framing protection for browsers without `frame-ancestors` |
+| `Permissions-Policy` | camera, microphone, geolocation, payment and USB are disabled |
+| `X-Robots-Tag: noindex, nofollow` | demo only (with the root layout's `robots` metadata): asks search engines not to index; **not** access control |
+
+Known CSP limitations:
+- `script-src` includes `'unsafe-inline'` because Next.js's hydration uses inline scripts and GSIN does not use per-request nonces (which would require a nonce in middleware and dynamic rendering of every page). The policy still blocks scripts from any other origin, plugins, framing and foreign form targets. All user, evidence and AI text is rendered as text, never as HTML (guardrail tests).
+- Verified so far only in development (`next dev`, Chromium) on the signed-out pages, including the browser's call to Supabase Auth; the signed-in flows (graph, evidence upload and image preview, report generation) have not been browser-tested under the policy. Check them in the smoke test below.
+- Vercel's preview toolbar (loaded from `vercel.live`) is blocked by the CSP on preview deployments.
+- HSTS is not set by the app; Vercel serves HTTPS and adds `Strict-Transport-Security` itself.
+
+### Post-deployment smoke test
+
+Run against the production URL, and record only what was actually observed:
+
+- [ ] Response headers on `/auth/sign-in` include the CSP, `X-Content-Type-Options`, `Referrer-Policy`, `X-Robots-Tag`, and no `X-Powered-By`.
+- [ ] Signed out: `/`, `/dashboard`, `/graph` redirect to `/auth/sign-in`; `/api/cron/evidence-cleanup` returns 401 without the secret.
+- [ ] Sign-up is refused: submitting `/auth/sign-up` shows "New account registration is disabled", and no user appears in Supabase.
+- [ ] Sign in as an administratively created Analyst; sign out works.
+- [ ] Dashboard and graph load; an exact-match edge and a potential-lead edge open their detail panels; the browser console shows **no CSP violations**.
+- [ ] Open evidence: an image previews inline and a text/PDF file opens through its 60-second signed URL.
+- [ ] (Creates data — only with approval) submit a report, upload a PDF and a text file, and confirm server-side verification and text extraction (proves `unpdf` runs on Vercel's Node 22).
+- [ ] (Creates data and calls the AI provider — only with approval) AI extraction and investigation report generation.
+- [ ] Vercel → Cron Jobs: trigger `evidence-cleanup` once and check that it returns 200.
+- [ ] Vercel function logs show no configuration errors and no secret values.
 
 ## Verification status
 
