@@ -1275,6 +1275,12 @@ Expected corroboration after seeding: the A↔C phone and company indicators and
 
 ## Security
 
+### Final Guardrail Verification (Task 16)
+
+- *Catalog-wide database checks* (`supabase/verify/task16_guardrails.sql`, part of `npm run test:db`): no `public` function is executable by `anon` or `authenticated`; every `SECURITY DEFINER` function pins `search_path = ''`; `gsin_private` is not usable by `anon` / `authenticated` and holds trigger functions only; RLS is enabled on every public table; `anon` holds no table privilege; Analysts cannot update / delete / truncate any table and may insert only `scam_reports`; the audit log is append-only for every role (privileges + triggers); the lead-never-corroborated, disclaimer, flagged-or-pending and independence-reason constraints, the unique relationship pair and the provenance guards exist; both evidence buckets are private and no permissive storage policy targets `anon` / `authenticated`. These enumerate the catalog, so a future object that misses a `REVOKE` or RLS is caught without a dedicated test.
+- *Static source checks* (`lib/checkpoint/guardrails.test.ts`, part of `npm test`): no raw-HTML rendering anywhere; outbound HTTP only in the two AI providers (configured endpoint) and same-origin routes — no messaging, publishing or tracking dependencies (Requirement 10.4); no accusatory or proof-claiming UI copy, and every "Potential lead" label states it is unconfirmed (10.1); the investigation disclaimer is fixed system text (10.2); no client component imports server-only modules, and every module reading service-role / AI / cron secrets is `server-only`.
+- *Residual trust assumption.* The service role (server only, used after `getUser()` and authorization) still holds `DELETE` on provenance tables; no application code deletes indicators, relationships, evidence or reports (the only SQL delete prunes expired rate-limit rows), and orphan cleanup removes only Storage objects no evidence row references. A delete-blocking trigger was not added because it would change completed behaviour and the verification harness's fixture cleanup.
+
 ### Environment Variables
 
 All secrets are stored in `.env.local` (local) and Vercel environment variables (production). No secrets are embedded in source code or committed to the repository.
