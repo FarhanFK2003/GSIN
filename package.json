@@ -36,6 +36,7 @@
     "eslint": "^9",
     "eslint-config-next": "15.5.29",
     "fast-check": "^3.23.2",
+    "supabase": "^3.5.0",
     "tailwindcss": "^4",
     "typescript": "^5",
     "vite": "7.3.8",
