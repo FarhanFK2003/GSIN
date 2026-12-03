@@ -195,7 +195,8 @@ Tasks are ordered so each step wires into the previous one: the database schema 
     - Citation regex, blocking behavior with mocked AI
     - **Property 12: Citation Blocking** — **Validates: Requirements 7.3**
 
-- [ ] 15. E2E and integration verification
+- [x] 15. E2E and integration verification
+  - Status: executed 2026-12-03 against the hosted Supabase test project (dedicated, confirmed disposable): `npm run test:integration` 9 passed / 0 failed / 0 skipped (`GSIN_IT_REQUIRED=1`; AI provider mocked); Playwright `seeded` in Chromium against `npm run dev`: `mvp-core.spec.ts` 4 passed / 1 skipped (real-AI investigation report, `E2E_AI` unset; run during Task 12), `report-flow.spec.ts` 1 passed (app started with AI extraction disabled, so no AI call; the first run failed on an ambiguous test selector, fixed and re-run once). Test data was created as approved and left in place (append-only audit). Not covered: real AI calls, other browsers, a production build, Vercel. Details: design.md, "Integration Tests" and "End-to-End MVP Core Test"
   - [x] 15.1 Write Supabase integration tests
     - Full submission with mocked AI → indicators with provenance; two reports sharing indicator → relationship; RLS anon-rejection/authenticated-read; upload and retrieval; corroboration upgrade on independent indicators
     - _Requirements: 2.3, 3.2, 15.1, 4.5_

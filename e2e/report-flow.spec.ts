@@ -26,8 +26,11 @@ test.describe("report submission and evidence (configured Supabase)", () => {
     await expect(page).toHaveURL(new RegExp(`/reports/${UUID}$`), { timeout: 90_000 });
 
     await expect(page.getByRole("heading", { name: `E2E report ${run}` })).toBeVisible();
-    await expect(page.getByText(`e2e-evidence-${run}.txt`)).toBeVisible();
-    await expect(page.getByText("Text extracted").first()).toBeVisible();
+    // The file name also appears as an option in the manual-indicator "Source" select, so the
+    // assertions are scoped to the uploaded file's entry in the evidence list.
+    const evidenceItem = page.getByRole("listitem").filter({ hasText: `e2e-evidence-${run}.txt` });
+    await expect(evidenceItem).toBeVisible();
+    await expect(evidenceItem.getByText("Text extracted")).toBeVisible();
 
     await page.getByRole("button", { name: "View evidence" }).first().click();
     const link = page.getByRole("link", { name: new RegExp(`^Open e2e-evidence-${run}\\.txt`) });
